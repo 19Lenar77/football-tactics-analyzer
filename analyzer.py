@@ -1,13 +1,74 @@
 from datetime import datetime
+import re
+from bs4 import BeautifulSoup
 import cv2
 from duckduckgo_search import DDGS
 import numpy as np
 import pandas as pd
+import requests
 from sklearn.cluster import KMeans
 from ultralytics import YOLO
 import yt_dlp
 
-def search_matches(t1, t2, date_str):
+
+def extract_match_from_input(user_input):
+  """Извлекает дату и две команды из URL страницы статистики или скопированной строки."""
+  raw_text = user_input.strip()
+
+  if raw_text.startswith("http://") or raw_text.startswith("https://"):
+    print(f"Читаем данные матча со страницы: {raw_text}")
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        )
+    }
+    resp = requests.get(raw_text, headers=headers, timeout=15)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+
+    title_text = soup.title.string if soup.title else ""
+    og_title = soup.find("meta", property="og:title")
+    og_text = og_title["content"] if og_title and og_title.get("content") else ""
+    raw_text = f"{og_text} | {title_text}"
+
+  date_match = re.search(
+      r"(\d{4}-\d{2}-\d{2})|(\d{2}[./]\d{2}[./]\d{4})", raw_text
+  )
+  if not date_match:
+    raise ValueError(
+        "Не удалось найти дату матча. Попробуйте скопировать со страницы текст"
+        " с датой и командами (например: '26.10.2024 Реал Мадрид - Барселона')."
+    )
+
+  found_date = date_match.group(0)
+  if "-" in found_date:
+    date_str = found_date
+  else:
+    clean_d = found_date.replace("/", ".")
+    date_str = datetime.strptime(clean_d, "%d.%m.%Y").strftime("%Y-%m-%d")
+
+  text_no_date = raw_text.replace(found_date, "")
+  text_clean = re.sub(r"\b\d{1,2}:\d{2}\b", "", text_no_date)
+  text_clean = re.sub(r"\b\d+\s*[-:]\s*\d+\b", "", text_clean).strip()
+
+  parts = re.split(r"\s+(?:-|—|–|vs\.?|VS\.?|\|)\s+", text_clean)
+  if len(parts) < 2:
+    parts = re.split(r"[-—–]", text_clean)
+  if len(parts) < 2:
+    raise ValueError(
+        "Не удалось выделить две команды. Вставьте строку вида 'Команда 1 -"
+        " Команда 2 ДД.ММ.ГГГГ'."
+    )
+
+  team1 = re.sub(r"[^\w\sа-яА-ЯёЁ-]", "", parts[0]).strip()
+  team2 = re.sub(r"[^\w\sа-яА-ЯёЁ-]", "", parts[1]).strip()
+
+  print(f"Распознано: '{team1}' против '{team2}' | Дата: {date_str}")
+  return team1, team2, date_str
+
+
+def search_matches(user_input):
+  t1, t2, date_str = extract_match_from_input(user_input)
   dt = datetime.strptime(date_str, "%Y-%m-%d")
   year = dt.strftime("%Y")
   date_ru = dt.strftime("%d.%m.%Y")
@@ -25,7 +86,7 @@ def search_matches(t1, t2, date_str):
       "ignoreerrors": True,
       "noplaylist": True,
   }
-  print(f"Анонимный поиск: {t1} — {t2} ({date_str})...")
+  print("Ищем полные записи матча (анонимно, без авторизации)...")
 
   with yt_dlp.YoutubeDL(ydl_opts) as ydl:
     for q in queries:
@@ -59,9 +120,12 @@ def search_matches(t1, t2, date_str):
       })
 
   unique = {v["url"]: v for v in results_list}.values()
+  if not unique:
+    print("Записи не найдены. Попробуйте передать названия команд на английском.")
   for i, v in enumerate(unique, 1):
     print(f"{i}. [{v['source']}] {v['title']} ({v['min']} мин)")
     print(f"   URL: {v['url']}")
+
 
 def download_video(video_url):
   ydl_down = {
@@ -71,7 +135,8 @@ def download_video(video_url):
   }
   with yt_dlp.YoutubeDL(ydl_down) as ydl:
     ydl.download([video_url])
-  print("Видео сохранено в облаке как match.mp4")
+  print("Видео скачано в облако как match.mp4")
+
 
 def analyze_video(video_path="match.mp4"):
   model = YOLO("yolov8n.pt")
@@ -82,7 +147,7 @@ def analyze_video(video_path="match.mp4"):
 
   raw_data = []
   frame_idx = 0
-  print("Запущен трекинг игроков и мяча...")
+  print("Запущен нейросетевой анализ видео...")
 
   while cap.isOpened():
     ret, frame = cap.read()
@@ -184,4 +249,4 @@ def analyze_video(video_path="match.mp4"):
   )
   summary.to_csv("positions_summary.csv", index=False, sep=";")
   summary.to_excel("positions_summary.xls", index=False, engine="xlwt")
-  print("Готово! Сохранены match_tracking.csv, positions_summary.csv и positions_summary.xls")
+  print("Готово! Файлы match_tracking.csv, positions_summary.csv и positions_summary.xls созданы.")
