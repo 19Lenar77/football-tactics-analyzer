@@ -2,14 +2,12 @@ from datetime import datetime
 import re
 from bs4 import BeautifulSoup
 import cv2
-from duckduckgo_search import DDGS
 import numpy as np
 import pandas as pd
 import requests
 from sklearn.cluster import KMeans
 from ultralytics import YOLO
 import yt_dlp
-
 
 def extract_match_from_input(user_input):
   """Извлекает дату и две команды из URL страницы статистики или скопированной строки."""
@@ -28,7 +26,9 @@ def extract_match_from_input(user_input):
 
     title_text = soup.title.string if soup.title else ""
     og_title = soup.find("meta", property="og:title")
-    og_text = og_title["content"] if og_title and og_title.get("content") else ""
+    og_text = (
+        og_title["content"] if og_title and og_title.get("content") else ""
+    )
     raw_text = f"{og_text} | {title_text}"
 
   date_match = re.search(
@@ -66,7 +66,6 @@ def extract_match_from_input(user_input):
   print(f"Распознано: '{team1}' против '{team2}' | Дата: {date_str}")
   return team1, team2, date_str
 
-
 def search_matches(user_input):
   t1, t2, date_str = extract_match_from_input(user_input)
   dt = datetime.strptime(date_str, "%Y-%m-%d")
@@ -74,10 +73,18 @@ def search_matches(user_input):
   date_ru = dt.strftime("%d.%m.%Y")
   results_list = []
 
+  # Берем также первые слова названий команд на случай длинных имен (например, Jagiellonia Bialystok -> Jagiellonia)
+  t1_short = t1.split()[0] if len(t1.split()) > 1 else t1
+  t2_short = t2.split()[0] if len(t2.split()) > 1 else t2
+
+  # Ищем по YouTube, VK Видео и глобальному видеопоиску Google (охватывает OK.ru, Rutube, Dailymotion и архивы)
   queries = [
-      f"vksearch10:{t1} {t2} {year} полный матч",
-      f"vksearch10:{t1} {t2} {date_ru}",
       f"ytsearch10:{t1} vs {t2} {year} full match",
+      f"ytsearch10:{t1_short} {t2_short} {year} full match",
+      f"vksearch10:{t1} {t2} {year} полный матч",
+      f"vksearch10:{t1_short} {t2_short} {date_ru}",
+      f"gvsearch15:{t1_short} {t2_short} {year} full match",
+      f"gvsearch15:{t1_short} {t2_short} {year} полный матч",
   ]
 
   ydl_opts = {
@@ -86,7 +93,7 @@ def search_matches(user_input):
       "ignoreerrors": True,
       "noplaylist": True,
   }
-  print("Ищем полные записи матча (анонимно, без авторизации)...")
+  print("Ищем записи матча по видеохостингам и архивам (порог от 35 мин)...")
 
   with yt_dlp.YoutubeDL(ydl_opts) as ydl:
     for q in queries:
@@ -96,47 +103,40 @@ def search_matches(user_input):
           if not entry:
             continue
           dur = entry.get("duration", 0)
-          if dur and dur >= 2700:
+          title = entry.get("title", "")
+          url = entry.get("webpage_url")
+
+          # Порог снижен до 2100 сек (35 мин), чтобы захватывать отдельные таймы матчей
+          if dur and dur >= 2100 and url:
             results_list.append({
-                "source": entry.get("extractor_key", "Host"),
-                "title": entry.get("title", ""),
+                "source": entry.get("extractor_key", "Archive"),
+                "title": title,
                 "min": round(dur / 60),
-                "url": entry.get("webpage_url"),
+                "url": url,
             })
       except Exception:
         continue
 
-  web_query = (
-      f'"{t1}" "{t2}" "{year}" ("full match" OR "полный матч")'
-      " (site:fullmatchsports.cc OR site:ok.ru OR site:dailymotion.com)"
-  )
-  with DDGS() as ddgs:
-    for r in ddgs.text(web_query, max_results=8):
-      results_list.append({
-          "source": "OpenArchive",
-          "title": r.get("title"),
-          "min": "Архив",
-          "url": r.get("href"),
-      })
-
   unique = {v["url"]: v for v in results_list}.values()
   if not unique:
-    print("Записи не найдены. Попробуйте передать названия команд на английском.")
+    print(
+        "Полные записи в открытом доступе не найдены. Если у вас есть прямая"
+        " ссылка на видео с любого сайта (VK, OK, Rutube, Dailymotion),"
+        " вставьте ее сразу в download_video('ссылка')."
+    )
   for i, v in enumerate(unique, 1):
     print(f"{i}. [{v['source']}] {v['title']} ({v['min']} мин)")
     print(f"   URL: {v['url']}")
 
-
 def download_video(video_url):
   ydl_down = {
-      "format": "bestvideo[height<=720][ext=mp4]/best[height<=720]",
+      "format": "bestvideo[height<=720][ext=mp4]/best[height<=720]/best",
       "outtmpl": "match.mp4",
       "overwrites": True,
   }
   with yt_dlp.YoutubeDL(ydl_down) as ydl:
     ydl.download([video_url])
   print("Видео скачано в облако как match.mp4")
-
 
 def analyze_video(video_path="match.mp4"):
   model = YOLO("yolov8n.pt")
