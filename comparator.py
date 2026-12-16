@@ -80,7 +80,7 @@ def compare_teams(csv_base, team_base, csv_overlay, team_overlay):
 
   res_df = pd.DataFrame(report)
   res_df.to_csv("similarity_report.csv", index=False, sep=";")
-  res_df.to_excel("similarity_report.xls", index=False, engine="xlwt")
+res_df.to_excel("similarity_report.xlsx", index=False)
   print("Готово! Сохранены similarity_report.csv, similarity_report.xls и tactical_overlay.png")
 
 
