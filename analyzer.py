@@ -2,12 +2,14 @@ from datetime import datetime
 import re
 from bs4 import BeautifulSoup
 import cv2
+from ddgs import DDGS
 import numpy as np
 import pandas as pd
 import requests
 from sklearn.cluster import KMeans
 from ultralytics import YOLO
 import yt_dlp
+
 
 def extract_match_from_input(user_input):
   """Извлекает дату и две команды из URL страницы статистики или скопированной строки."""
@@ -36,8 +38,8 @@ def extract_match_from_input(user_input):
   )
   if not date_match:
     raise ValueError(
-        "Не удалось найти дату матча. Попробуйте скопировать со страницы текст"
-        " с датой и командами (например: '26.10.2024 Реал Мадрид - Барселона')."
+        "Не удалось найти дату матча. Вставьте ссылку на конкретный матч или"
+        " строку вида '26.10.2024 Реал Мадрид - Барселона'."
     )
 
   found_date = date_match.group(0)
@@ -66,67 +68,117 @@ def extract_match_from_input(user_input):
   print(f"Распознано: '{team1}' против '{team2}' | Дата: {date_str}")
   return team1, team2, date_str
 
+
 def search_matches(user_input):
   t1, t2, date_str = extract_match_from_input(user_input)
   dt = datetime.strptime(date_str, "%Y-%m-%d")
   year = dt.strftime("%Y")
   date_ru = dt.strftime("%d.%m.%Y")
-  results_list = []
 
-  # Берем также первые слова названий команд на случай длинных имен (например, Jagiellonia Bialystok -> Jagiellonia)
   t1_short = t1.split()[0] if len(t1.split()) > 1 else t1
   t2_short = t2.split()[0] if len(t2.split()) > 1 else t2
 
-  # Ищем по YouTube, VK Видео и глобальному видеопоиску Google (охватывает OK.ru, Rutube, Dailymotion и архивы)
-  queries = [
-      f"ytsearch10:{t1} vs {t2} {year} full match",
-      f"ytsearch10:{t1_short} {t2_short} {year} full match",
-      f"vksearch10:{t1} {t2} {year} полный матч",
-      f"vksearch10:{t1_short} {t2_short} {date_ru}",
-      f"gvsearch15:{t1_short} {t2_short} {year} full match",
-      f"gvsearch15:{t1_short} {t2_short} {year} полный матч",
+  bad_words = [
+      "live score",
+      "livescore",
+      "simulation",
+      "fifa",
+      "efootball",
+      "pes",
+      "fc 24",
+      "fc 25",
+      "fc 26",
+      "highlights",
+      "обзор",
+      "прогноз",
+      "ставка",
+      "ставки",
+      "смотреть онлайн прямой эфир",
   ]
 
+  found = []
+  print(f"Глобальный анонимный поиск по всему вебу: {t1} — {t2} ({year})...")
+
+  # 1. Прямой поиск по YouTube через yt-dlp (фильтр от 35 мин)
   ydl_opts = {
       "quiet": True,
       "extract_flat": False,
       "ignoreerrors": True,
       "noplaylist": True,
   }
-  print("Ищем записи матча по видеохостингам и архивам (порог от 35 мин)...")
-
+  yt_queries = [
+      f"ytsearch10:{t1} vs {t2} {year} full match",
+      f"ytsearch10:{t1_short} {t2_short} {year} полный матч",
+  ]
   with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-    for q in queries:
+    for q in yt_queries:
       try:
         info = ydl.extract_info(q, download=False)
         for entry in info.get("entries", []):
           if not entry:
             continue
-          dur = entry.get("duration", 0)
           title = entry.get("title", "")
+          dur = entry.get("duration", 0)
           url = entry.get("webpage_url")
-
-          # Порог снижен до 2100 сек (35 мин), чтобы захватывать отдельные таймы матчей
+          if any(w in title.lower() for w in bad_words):
+            continue
           if dur and dur >= 2100 and url:
-            results_list.append({
-                "source": entry.get("extractor_key", "Archive"),
+            found.append({
+                "source": "YouTube",
                 "title": title,
-                "min": round(dur / 60),
+                "info": f"{round(dur / 60)} мин",
                 "url": url,
             })
       except Exception:
         continue
 
-  unique = {v["url"]: v for v in results_list}.values()
+  # 2. Глобальный веб-поиск по видеоплатформам и футбольным архивам (VK, OK, Rutube, Dailymotion, FullMatchSports, SoccerCatch)
+  web_queries = [
+      (
+          f'"{t1_short}" "{t2_short}" {year} ("full match" OR "full replay" OR'
+          ' "1st half" OR "полный матч" OR "1 тайм") (site:https://vk.com OR'
+          " site:vkvideo.ru OR site:ok.ru OR site:rutube.ru OR"
+          " site:dailymotion.com)"
+      ),
+      (
+          f'"{t1_short}" "{t2_short}" {year} ("full match" OR "replay")'
+          " (site:fullmatchsports.cc OR site:soccercatch.com OR"
+          " site:footyfull.com OR site:footballia.net)"
+      ),
+      f'"{t1_short}" "{t2_short}" "{date_ru}" видео полный матч',
+  ]
+
+  try:
+    with DDGS() as ddgs:
+      for wq in web_queries:
+        for r in ddgs.text(wq, max_results=10):
+          title = r.get("title", "")
+          url = r.get("href", "")
+          if not url or any(w in title.lower() for w in bad_words):
+            continue
+          found.append({
+              "source": "Web/Archive",
+              "title": title,
+              "info": "Архив / Видеохостинг",
+              "url": url,
+          })
+  except Exception as e:
+    print(f"Примечание по веб-поиску: {e}")
+
+  unique = {v["url"]: v for v in found}.values()
   if not unique:
     print(
-        "Полные записи в открытом доступе не найдены. Если у вас есть прямая"
-        " ссылка на видео с любого сайта (VK, OK, Rutube, Dailymotion),"
-        " вставьте ее сразу в download_video('ссылка')."
+        "По этому матчу полные записи в открытом доступе не найдены (возможно,"
+        " лига блокирует архивы)."
     )
-  for i, v in enumerate(unique, 1):
-    print(f"{i}. [{v['source']}] {v['title']} ({v['min']} мин)")
-    print(f"   URL: {v['url']}")
+    print(
+        "Совет: найдите матч вручную на VK Видео, OK.ru или FullMatchSports и"
+        " передайте ссылку напрямую в download_video('ссылка')."
+    )
+  else:
+    for i, v in enumerate(unique, 1):
+      print(f"{i}. [{v['source']}] {v['title']} ({v['info']})")
+      print(f"   URL: {v['url']}")
 
 def download_video(video_url):
   ydl_down = {
