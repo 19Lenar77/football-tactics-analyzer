@@ -92,35 +92,38 @@ def search_matches(user_input):
       "обзор",
       "прогноз",
       "ставка",
-      "ставки",
       "смотреть онлайн прямой эфир",
   ]
 
   found = []
   print(f"Глобальный анонимный поиск по всему вебу: {t1} — {t2} ({year})...")
 
-  # 1. Прямой поиск по YouTube через yt-dlp (фильтр от 35 мин)
+  # 1. Поиск на YouTube; оставляем только записи длительностью от 35 минут.
   ydl_opts = {
       "quiet": True,
       "extract_flat": False,
       "ignoreerrors": True,
       "noplaylist": True,
   }
-  yt_queries = [
-      f"ytsearch10:{t1} vs {t2} {year} full match",
-      f"ytsearch10:{t1_short} {t2_short} {year} полный матч",
-  ]
+  yt_queries = list(dict.fromkeys([
+      f"ytsearch10:{team1} vs {team2} {year} full match"
+      for team1, team2 in ((t1, t2), (t1_short, t2_short))
+  ]))
   with yt_dlp.YoutubeDL(ydl_opts) as ydl:
     for q in yt_queries:
       try:
         info = ydl.extract_info(q, download=False)
-        for entry in info.get("entries", []):
+        for entry in (info or {}).get("entries", []):
           if not entry:
             continue
           title = entry.get("title", "")
           dur = entry.get("duration", 0)
           url = entry.get("webpage_url")
-          if any(w in title.lower() for w in bad_words):
+          searchable_text = " ".join(
+              str(entry.get(field) or "")
+              for field in ("title", "description", "webpage_url")
+          ).lower()
+          if any(w in searchable_text for w in bad_words):
             continue
           if dur and dur >= 2100 and url:
             found.append({
@@ -132,36 +135,50 @@ def search_matches(user_input):
       except Exception:
         continue
 
-  # 2. Глобальный веб-поиск по видеоплатформам и футбольным архивам (VK, OK, Rutube, Dailymotion, FullMatchSports, SoccerCatch)
-  web_queries = [
-      (
-          f'"{t1_short}" "{t2_short}" {year} ("full match" OR "full replay" OR'
-          ' "1st half" OR "полный матч" OR "1 тайм") (site:https://vk.com OR'
-          " site:vkvideo.ru OR site:ok.ru OR site:rutube.ru OR"
-          " site:dailymotion.com)"
-      ),
-      (
-          f'"{t1_short}" "{t2_short}" {year} ("full match" OR "replay")'
-          " (site:fullmatchsports.cc OR site:soccercatch.com OR"
-          " site:footyfull.com OR site:footballia.net)"
-      ),
-      f'"{t1_short}" "{t2_short}" "{date_ru}" видео полный матч',
+  # 2. Поиск по открытым видеоплатформам и футбольным архивам.
+  platforms = [
+      "vk.com",
+      "vkvideo.ru",
+      "ok.ru",
+      "rutube.ru",
+      "dailymotion.com",
+      "fullmatchsports.cc",
+      "soccercatch.com",
+      "footyfull.com",
+      "footballia.net",
   ]
+  match_phrases = (
+      '"full match" OR "full replay" OR "1st half" OR "полный матч" OR "1 тайм"'
+  )
+  web_queries = [
+      f'"{team1}" "{team2}" {year} {match_phrases} site:{platform}'
+      for team1, team2 in ((t1, t2), (t1_short, t2_short))
+      for platform in platforms
+  ]
+  web_queries.append(
+      f'"{t1_short}" "{t2_short}" "{date_ru}" видео полный матч'
+  )
 
   try:
     with DDGS() as ddgs:
       for wq in web_queries:
-        for r in ddgs.text(wq, max_results=10):
-          title = r.get("title", "")
-          url = r.get("href", "")
-          if not url or any(w in title.lower() for w in bad_words):
-            continue
-          found.append({
-              "source": "Web/Archive",
-              "title": title,
-              "info": "Архив / Видеохостинг",
-              "url": url,
-          })
+        try:
+          for r in ddgs.text(wq, max_results=10):
+            title = r.get("title", "")
+            url = r.get("href", "")
+            searchable_text = " ".join(
+                str(r.get(field) or "") for field in ("title", "body", "href")
+            ).lower()
+            if not url or any(w in searchable_text for w in bad_words):
+              continue
+            found.append({
+                "source": "Web/Archive",
+                "title": title,
+                "info": "Архив / Видеохостинг",
+                "url": url,
+            })
+        except Exception as e:
+          print(f"Примечание по веб-поиску ({wq}): {e}")
   except Exception as e:
     print(f"Примечание по веб-поиску: {e}")
 
@@ -303,4 +320,4 @@ def analyze_video(video_path="match.mp4"):
   )
   summary.to_csv("positions_summary.csv", index=False, sep=";")
   summary.to_excel("positions_summary.xlsx", index=False)
-  print("Готово! Файлы match_tracking.csv, positions_summary.csv и positions_summary.xls созданы.")
+  print("Готово! Файлы match_tracking.csv, positions_summary.csv и positions_summary.xlsx созданы.")
