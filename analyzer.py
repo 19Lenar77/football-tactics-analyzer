@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import re
+from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 import cv2
 from ddgs import DDGS
@@ -11,45 +12,169 @@ from ultralytics import YOLO
 import yt_dlp
 
 
+def _parse_date_text(value):
+  if not value:
+    return None
+
+  value = str(value).strip()
+  patterns = (
+      (r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b", "%Y-%m-%d"),
+      (r"\b(\d{4})/(\d{1,2})/(\d{1,2})\b", "%Y/%m/%d"),
+      (r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", "%d.%m.%Y"),
+  )
+  for pattern, date_format in patterns:
+    match = re.search(pattern, value)
+    if match:
+      date_value = match.group(0)
+      if date_format == "%d.%m.%Y":
+        date_value = date_value.replace("/", ".")
+      try:
+        return datetime.strptime(date_value, date_format).date()
+      except ValueError:
+        pass
+
+  month_names = (
+      "Jan|January|Feb|February|Mar|March|Apr|April|May|Jun|June|"
+      "Jul|July|Aug|August|Sep|Sept|September|Oct|October|Nov|"
+      "November|Dec|December"
+  )
+  english_patterns = (
+      rf"\b(\d{{1,2}})\s+({month_names})\s+(\d{{4}})\b",
+      rf"\b({month_names})\s+(\d{{1,2}})(?:st|nd|rd|th)?[,]?\s+(\d{{4}})\b",
+  )
+  for pattern in english_patterns:
+    match = re.search(pattern, value, re.IGNORECASE)
+    if match:
+      try:
+        if match.group(1).isdigit():
+          return datetime.strptime(
+              f"{match.group(1)} {match.group(2)} {match.group(3)}",
+              "%d %b %Y",
+          ).date()
+        return datetime.strptime(
+            f"{match.group(2)} {match.group(1)} {match.group(3)}",
+            "%d %b %Y",
+        ).date()
+      except ValueError:
+        pass
+  return None
+
+
+def _date_from_timestamp(value):
+  try:
+    return datetime.fromtimestamp(int(value), timezone.utc).date()
+  except (TypeError, ValueError, OverflowError, OSError):
+    return None
+
+
+def _date_from_upload_value(value):
+  if not value:
+    return None
+  value = str(value).strip()
+  if re.fullmatch(r"\d{8}", value):
+    try:
+      return datetime.strptime(value, "%Y%m%d").date()
+    except ValueError:
+      return None
+  if re.fullmatch(r"\d{10}", value):
+    return _date_from_timestamp(value)
+  return _parse_date_text(value)
+
+
 def extract_match_from_input(user_input):
   """Извлекает дату и две команды из URL страницы статистики или скопированной строки."""
-  raw_text = user_input.strip()
+  raw_input = user_input.strip()
+  raw_text = raw_input
+  target_date = None
 
   if raw_text.startswith("http://") or raw_text.startswith("https://"):
-    print(f"Читаем данные матча со страницы: {raw_text}")
+    url_match = re.match(r"https?://\S+", raw_text)
+    page_url = url_match.group(0) if url_match else raw_text
+    print(f"Читаем данные матча со страницы: {page_url}")
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         )
     }
-    resp = requests.get(raw_text, headers=headers, timeout=15)
+    resp = requests.get(page_url, headers=headers, timeout=15)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
-    title_text = soup.title.string if soup.title else ""
     og_title = soup.find("meta", property="og:title")
     og_text = (
         og_title["content"] if og_title and og_title.get("content") else ""
     )
-    raw_text = f"{og_text} | {title_text}"
+    title_text = soup.title.get_text(" ", strip=True) if soup.title else ""
+    raw_text = " | ".join(value for value in (og_text, title_text) if value)
 
-  date_match = re.search(
-      r"(\d{4}-\d{2}-\d{2})|(\d{2}[./]\d{2}[./]\d{4})", raw_text
-  )
-  if not date_match:
+    page_source = resp.text
+    json_ld = " ".join(
+        script.get_text(" ", strip=True)
+        for script in soup.find_all("script", type="application/ld+json")
+    )
+    start_date = re.search(
+        r'"startDate"\s*:\s*"(\d{4}-\d{2}-\d{2})', json_ld
+    )
+    if start_date:
+      target_date = _parse_date_text(start_date.group(1))
+
+    if target_date is None:
+      start_timestamp = re.search(
+          r'"startTimestamp"\s*:\s*(\d{10})', page_source
+      )
+      if start_timestamp:
+        target_date = _date_from_timestamp(start_timestamp.group(1))
+
+    if target_date is None:
+      metadata_values = []
+      for tag in soup.find_all("meta"):
+        if tag.get("content"):
+          metadata_values.append(tag["content"])
+      for tag in soup.find_all("time"):
+        metadata_values.extend(
+            value for value in (tag.get("datetime"), tag.get_text(" ", strip=True))
+            if value
+        )
+      for value in metadata_values:
+        target_date = _parse_date_text(value)
+        if target_date:
+          break
+
+    if target_date is None:
+      target_date = _parse_date_text(raw_text)
+
+    if target_date is None:
+      url_suffix = raw_input[len(page_url):].strip()
+      target_date = _parse_date_text(url_suffix)
+
+  if target_date is None:
+    target_date = _parse_date_text(raw_text)
+
+  if target_date is None:
     raise ValueError(
-        "Не удалось найти дату матча. Вставьте ссылку на конкретный матч или"
-        " строку вида '26.10.2024 Реал Мадрид - Барселона'."
+        "Не удалось определить точную дату матча. Укажите дату вручную рядом"
+        " со ссылкой, например: https://... 04.10.2026."
     )
 
-  found_date = date_match.group(0)
-  if "-" in found_date:
-    date_str = found_date
-  else:
-    clean_d = found_date.replace("/", ".")
-    date_str = datetime.strptime(clean_d, "%d.%m.%Y").strftime("%Y-%m-%d")
+  date_str = target_date.strftime("%Y-%m-%d")
 
-  text_no_date = raw_text.replace(found_date, "")
+  text_no_date = re.sub(
+      r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{4})\b",
+      "",
+      raw_text,
+  )
+  month_names = (
+      "Jan|January|Feb|February|Mar|March|Apr|April|May|Jun|June|"
+      "Jul|July|Aug|August|Sep|Sept|September|Oct|October|Nov|"
+      "November|Dec|December"
+  )
+  text_no_date = re.sub(
+      rf"\b(?:\d{{1,2}}\s+(?:{month_names})\s+\d{{4}}|"
+      rf"(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?[,]?\s+\d{{4}})\b",
+      "",
+      text_no_date,
+      flags=re.IGNORECASE,
+  )
   text_clean = re.sub(r"\b\d{1,2}:\d{2}\b", "", text_no_date)
   text_clean = re.sub(r"\b\d+\s*[-:]\s*\d+\b", "", text_clean).strip()
 
@@ -65,15 +190,58 @@ def extract_match_from_input(user_input):
   team1 = re.sub(r"[^\w\sа-яА-ЯёЁ-]", "", parts[0]).strip()
   team2 = re.sub(r"[^\w\sа-яА-ЯёЁ-]", "", parts[1]).strip()
 
-  print(f"Распознано: '{team1}' против '{team2}' | Дата: {date_str}")
+  print(
+      f"Распознано: '{team1}' против '{team2}' | "
+      f"Точная дата матча: {date_str}"
+  )
   return team1, team2, date_str
+
+
+def is_matching_date(title, url, upload_date_str, target_dt):
+  """Проверяет дату матча в тексте и допустимую дату публикации."""
+  upload_date = _date_from_upload_value(upload_date_str)
+  if upload_date and not (
+      (target_dt - timedelta(days=1)).date()
+      <= upload_date
+      <= (target_dt + timedelta(days=10)).date()
+  ):
+    return False
+
+  for value in (title or "", url or ""):
+    date_patterns = (
+        r"\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b",
+        r"\b\d{1,2}[./]\d{1,2}[./]\d{4}\b",
+        r"\b\d{1,2}\s+(?:Jan|January|Feb|February|Mar|March|Apr|April|May|"
+        r"Jun|June|Jul|July|Aug|August|Sep|Sept|September|Oct|October|"
+        r"Nov|November|Dec|December)\s+\d{4}\b",
+        r"\b(?:Jan|January|Feb|February|Mar|March|Apr|April|May|Jun|June|"
+        r"Jul|July|Aug|August|Sep|Sept|September|Oct|October|Nov|November|"
+        r"Dec|December)\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4}\b",
+    )
+    for pattern in date_patterns:
+      for match in re.finditer(pattern, str(value), re.IGNORECASE):
+        explicit_date = _parse_date_text(match.group(0))
+        if explicit_date and explicit_date != target_dt.date():
+          return False
+    years = re.findall(r"\b(?:19|20)\d{2}\b", str(value))
+    if any(int(year) != target_dt.year for year in years):
+      return False
+  return True
 
 
 def search_matches(user_input):
   t1, t2, date_str = extract_match_from_input(user_input)
-  dt = datetime.strptime(date_str, "%Y-%m-%d")
-  year = dt.strftime("%Y")
-  date_ru = dt.strftime("%d.%m.%Y")
+  target_dt = datetime.strptime(date_str, "%Y-%m-%d")
+  year = target_dt.strftime("%Y")
+  date_variants = (
+      target_dt.strftime("%Y-%m-%d"),
+      target_dt.strftime("%d.%m.%Y"),
+      target_dt.strftime("%d/%m/%Y"),
+      target_dt.strftime("%d %b %Y"),
+      target_dt.strftime("%b %d %Y"),
+      target_dt.strftime("%b %-d %Y"),
+  )
+  date_str, date_ru, _, date_en, _, _ = date_variants
 
   t1_short = t1.split()[0] if len(t1.split()) > 1 else t1
   t2_short = t2.split()[0] if len(t2.split()) > 1 else t2
@@ -96,47 +264,121 @@ def search_matches(user_input):
   ]
 
   found = []
-  print(f"Глобальный анонимный поиск по всему вебу: {t1} — {t2} ({year})...")
+  print(
+      f"Поиск записей матча {t1} — {t2} строго за {date_str} "
+      f"(окно публикации до 10 дней)..."
+  )
 
-  # 1. Поиск на YouTube; оставляем только записи длительностью от 35 минут.
-  ydl_opts = {
-      "quiet": True,
-      "extract_flat": False,
-      "ignoreerrors": True,
-      "noplaylist": True,
-  }
-  yt_queries = list(dict.fromkeys([
-      f"ytsearch10:{team1} vs {team2} {year} full match"
-      for team1, team2 in ((t1, t2), (t1_short, t2_short))
-  ]))
-  with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-    for q in yt_queries:
-      try:
-        info = ydl.extract_info(q, download=False)
-        for entry in (info or {}).get("entries", []):
-          if not entry:
-            continue
-          title = entry.get("title", "")
-          dur = entry.get("duration", 0)
-          url = entry.get("webpage_url")
-          searchable_text = " ".join(
-              str(entry.get(field) or "")
-              for field in ("title", "description", "webpage_url")
-          ).lower()
-          if any(w in searchable_text for w in bad_words):
-            continue
-          if dur and dur >= 2100 and url:
-            found.append({
-                "source": "YouTube",
-                "title": title,
-                "info": f"{round(dur / 60)} мин",
-                "url": url,
-            })
-      except Exception:
-        continue
+  # 1. Rutube API: date-specific and year-specific queries.
+  rutube_queries = (
+      f"{t1_short} {t2_short} {date_ru}",
+      f"{t1_short} {t2_short} {year}",
+  )
+  for query in rutube_queries:
+    try:
+      response = requests.get(
+          "https://rutube.ru/api/search/video/",
+          params={"query": query, "format": "json"},
+          timeout=15,
+      )
+      response.raise_for_status()
+      payload = response.json()
+      entries = payload.get("results", []) if isinstance(payload, dict) else []
+      for entry in entries:
+        title = entry.get("title", "")
+        try:
+          duration = float(entry.get("duration") or 0)
+        except (TypeError, ValueError):
+          duration = 0
+        created_ts = entry.get("created_ts")
+        created_date = _date_from_timestamp(created_ts)
+        upload_date = (
+            created_date.strftime("%Y%m%d")
+            if created_date
+            else created_ts
+        )
+        video_url = entry.get("video_url") or entry.get("url")
+        if not video_url and entry.get("id"):
+          video_url = f"https://rutube.ru/video/{entry['id']}/"
+        if (
+            video_url
+            and duration >= 2100
+            and is_matching_date(title, video_url, upload_date, target_dt)
+        ):
+          found.append({
+              "source": "Rutube",
+              "title": title,
+              "info": f"{round(duration / 60)} мин",
+              "url": video_url,
+          })
+    except Exception as e:
+      print(f"Примечание по Rutube API ({query}): {e}")
 
-  # 2. Поиск по открытым видеоплатформам и футбольным архивам.
-  platforms = [
+  # 2. Search football archives and verify the post date/title.
+  archive_queries = (
+      (
+          "https://fullmatchsports.cc/",
+          {"s": f"{t1_short} {t2_short} {year} {date_ru}"},
+      ),
+      (
+          "https://soccercatch.com/",
+          {"query": f"{t1_short} {t2_short} {year} {date_ru}"},
+      ),
+  )
+  for archive_url, params in archive_queries:
+    try:
+      response = requests.get(
+          archive_url,
+          params=params,
+          headers={"User-Agent": "Mozilla/5.0"},
+          timeout=15,
+      )
+      response.raise_for_status()
+      soup = BeautifulSoup(response.text, "html.parser")
+      for anchor in soup.find_all("a", href=True):
+        href = urljoin(response.url, anchor["href"])
+        post = anchor.find_parent(["article", "li"])
+        if post is None:
+          post = anchor.parent
+        heading = post.find(re.compile(r"^h[1-6]$")) if post else None
+        title = (
+            heading.get_text(" ", strip=True)
+            if heading
+            else anchor.get_text(" ", strip=True)
+        )
+        time_tag = post.find("time") if post else None
+        upload_date = ""
+        if time_tag:
+          upload_date = time_tag.get("datetime") or time_tag.get_text(
+              " ", strip=True
+          )
+        if not upload_date:
+          archive_path_date = re.search(
+              r"/(20\d{2})/(\d{1,2})/(\d{1,2})(?:/|$)", href
+          )
+          if archive_path_date:
+            upload_date = "".join(archive_path_date.groups())
+        searchable_text = f"{title} {href}".lower()
+        if (
+            title
+            and any(
+                domain in href
+                for domain in ("fullmatchsports.cc", "soccercatch.com")
+            )
+            and not any(word in searchable_text for word in bad_words)
+            and is_matching_date(title, href, upload_date, target_dt)
+        ):
+          found.append({
+              "source": "Football archive",
+              "title": title,
+              "info": "Архив / Видеопост",
+              "url": href,
+          })
+    except Exception as e:
+      print(f"Примечание по футбольному архиву ({archive_url}): {e}")
+
+  # 3. Focused web searches on known video hosts and archives.
+  platforms = (
       "vk.com",
       "vkvideo.ru",
       "ok.ru",
@@ -146,43 +388,78 @@ def search_matches(user_input):
       "soccercatch.com",
       "footyfull.com",
       "footballia.net",
-  ]
-  match_phrases = (
-      '"full match" OR "full replay" OR "1st half" OR "полный матч" OR "1 тайм"'
   )
-  web_queries = [
-      f'"{team1}" "{team2}" {year} {match_phrases} site:{platform}'
-      for team1, team2 in ((t1, t2), (t1_short, t2_short))
-      for platform in platforms
-  ]
-  web_queries.append(
-      f'"{t1_short}" "{t2_short}" "{date_ru}" видео полный матч'
+  web_queries = (
+      f"{t1_short} {t2_short} {date_en} full match",
+      f"{t1_short} {t2_short} {date_ru} полный матч",
+      f"{t1_short} {t2_short} {date_str} replay",
   )
-
   try:
     with DDGS() as ddgs:
-      for wq in web_queries:
+      for query in web_queries:
         try:
-          for r in ddgs.text(wq, max_results=10):
-            title = r.get("title", "")
-            url = r.get("href", "")
-            searchable_text = " ".join(
-                str(r.get(field) or "") for field in ("title", "body", "href")
-            ).lower()
-            if not url or any(w in searchable_text for w in bad_words):
-              continue
-            found.append({
-                "source": "Web/Archive",
-                "title": title,
-                "info": "Архив / Видеохостинг",
-                "url": url,
-            })
+          for result in ddgs.text(query, max_results=10):
+            title = result.get("title", "")
+            url = result.get("href", "")
+            upload_date = result.get("published") or result.get("date")
+            if (
+                url
+                and any(domain in url.lower() for domain in platforms)
+                and not any(word in f"{title} {url}".lower() for word in bad_words)
+                and is_matching_date(title, url, upload_date, target_dt)
+            ):
+              found.append({
+                  "source": "Web/Archive",
+                  "title": title,
+                  "info": "Архив / Видеохостинг",
+                  "url": url,
+              })
         except Exception as e:
-          print(f"Примечание по веб-поиску ({wq}): {e}")
+          print(f"Примечание по веб-поиску ({query}): {e}")
   except Exception as e:
     print(f"Примечание по веб-поиску: {e}")
 
-  unique = {v["url"]: v for v in found}.values()
+  # 4. YouTube search: duration, stop-word, and date-window checks.
+  ydl_opts = {
+      "quiet": True,
+      "extract_flat": False,
+      "ignoreerrors": True,
+      "noplaylist": True,
+  }
+  yt_queries = (
+      f"ytsearch10:{t1_short} {t2_short} {date_en} full match",
+      f"ytsearch10:{t1} vs {t2} {date_str}",
+  )
+  with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+    for query in yt_queries:
+      try:
+        info = ydl.extract_info(query, download=False)
+        for entry in (info or {}).get("entries", []):
+          if not entry:
+            continue
+          title = entry.get("title", "")
+          dur = entry.get("duration", 0)
+          url = entry.get("webpage_url")
+          if any(w in title.lower() for w in bad_words):
+            continue
+          if (
+              dur
+              and dur >= 2100
+              and url
+              and is_matching_date(
+                  title, url, entry.get("upload_date"), target_dt
+              )
+          ):
+            found.append({
+                "source": "YouTube",
+                "title": title,
+                "info": f"{round(dur / 60)} мин",
+                "url": url,
+            })
+      except Exception as e:
+        print(f"Примечание по YouTube ({query}): {e}")
+
+  unique = list({video["url"]: video for video in found}.values())
   if not unique:
     print(
         "По этому матчу полные записи в открытом доступе не найдены (возможно,"
@@ -204,6 +481,64 @@ def download_video(video_url):
       "overwrites": True,
       "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
   }
+  aggregator_domains = (
+      "fullmatchsports.cc",
+      "soccercatch.com",
+      "footyfull.com",
+  )
+  if any(domain in video_url.lower() for domain in aggregator_domains):
+    response = requests.get(
+        video_url,
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, "html.parser")
+    embedded_urls = []
+    for tag in soup.find_all(["iframe", "a"], src=True):
+      embedded_urls.append(urljoin(response.url, tag["src"]))
+    for tag in soup.find_all("a", href=True):
+      embedded_urls.append(urljoin(response.url, tag["href"]))
+    embedded_urls.extend(
+        urljoin(response.url, match.group(0).replace(r"\/", "/"))
+        for match in re.finditer(
+            r"""https?:\\?/\\?/[^"'\s<>]+|(?:https?:)?//[^"'\s<>]+"""
+            r"""|[^"'\s<>]+(?:\.m3u8|\.mp4)(?:\?[^"'\s<>]*)?""",
+            response.text,
+            re.IGNORECASE,
+        )
+    )
+    video_hosts = (
+        "youtube.com",
+        "youtu.be",
+        "ok.ru",
+        "dailymotion.com",
+        "vk.com",
+        "vkvideo.ru",
+        "rutube.ru",
+        ".m3u8",
+        ".mp4",
+    )
+    candidates = list(dict.fromkeys(
+        url for url in embedded_urls
+        if any(host in url.lower() for host in video_hosts)
+    ))
+    candidates.append(video_url)
+    failures = []
+    for candidate in candidates:
+      try:
+        with yt_dlp.YoutubeDL(ydl_down) as ydl:
+          download_status = ydl.download([candidate])
+        if download_status:
+          raise RuntimeError(f"yt-dlp завершился с кодом {download_status}")
+        print("Видео скачано в облако как match.mp4")
+        return
+      except Exception as e:
+        failures.append(f"{candidate}: {e}")
+    raise RuntimeError(
+        "Не удалось скачать встроенное видео агрегатора. "
+        + "; ".join(failures)
+    )
   with yt_dlp.YoutubeDL(ydl_down) as ydl:
     ydl.download([video_url])
   print("Видео скачано в облако как match.mp4")
