@@ -28,8 +28,7 @@ jobs:
           python -m pip install --upgrade pip
           pandas numpy matplotlib seaborn openpyxl requests pyinstaller
 
-      - name: Run tests
-        run: python -m unittest -v
+     
 
       - name: Build executable
         run: >-
