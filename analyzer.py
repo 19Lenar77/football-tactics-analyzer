@@ -130,13 +130,15 @@ def search_matches(user_input):
 
 def download_video(video_url):
   ydl_down = {
-      "format": "bestvideo[height<=720][ext=mp4]/best[height<=720]/best",
+      "format": "best[height<=720][ext=mp4]/best[height<=720]/best",
       "outtmpl": "match.mp4",
       "overwrites": True,
+      "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
   }
   with yt_dlp.YoutubeDL(ydl_down) as ydl:
     ydl.download([video_url])
   print("Видео скачано в облако как match.mp4")
+
 
 def analyze_video(video_path="match.mp4"):
   model = YOLO("yolov8n.pt")
