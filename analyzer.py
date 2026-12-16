@@ -248,5 +248,5 @@ def analyze_video(video_path="match.mp4"):
       .reset_index()
   )
   summary.to_csv("positions_summary.csv", index=False, sep=";")
-  summary.to_excel("positions_summary.xls", index=False, engine="xlwt")
+  summary.to_excel("positions_summary.xlsx", index=False)
   print("Готово! Файлы match_tracking.csv, positions_summary.csv и positions_summary.xls созданы.")
