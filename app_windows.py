@@ -376,10 +376,19 @@ class FootballTacticsApp:
             "url": match["url"],
         })
 
-    output_path = os.path.abspath("task_for_colab.json")
+       output_path = filedialog.asksaveasfilename(
+        title="Сохранить задание для Colab",
+        defaultextension=".json",
+        initialfile="task_for_colab.json",
+        filetypes=[("JSON files", "*.json")],
+    )
+    if not output_path:
+      return
     with open(output_path, "w", encoding="utf-8") as output_file:
       json.dump({"matches": matches}, output_file, ensure_ascii=False, indent=2)
     self.status_var.set(f"Задание Colab сохранено: {output_path}")
+    messagebox.showinfo("Сохранено", f"Файл задания сохранён:\n{output_path}")
+
 
   def import_colab_zip(self):
     zip_path = filedialog.askopenfilename(
