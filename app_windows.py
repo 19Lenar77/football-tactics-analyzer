@@ -25,660 +25,780 @@ import pandas as pd
 
 class TeamBlockWidget(tk.LabelFrame):
 
-  def __init__(self, parent, title, accent_color, status_callback, slot_id):
-    super().__init__(
-        parent,
-        text=f" {title} ",
-        bg="#282b30",
-        fg=accent_color,
-        font=("Arial", 9, "bold"),
-        padx=6,
-        pady=4,
-    )
-    self.status_callback = status_callback
-    self.slot_id = slot_id
-    self.team_name = ""
-    self.matches_data = []
+    def __init__(self, parent, title, accent_color, status_callback, slot_id):
+        super().__init__(
+            parent,
+            text=f" {title} ",
+            bg="#282b30",
+            fg=accent_color,
+            font=("Arial", 9, "bold"),
+            padx=6,
+            pady=4,
+        )
+        self.status_callback = status_callback
+        self.slot_id = slot_id
+        self.team_name = ""
+        self.matches_data = []
 
-    tk.Label(
-        self,
-        text="Вставьте 3 ссылки с Flashscore:",
-        bg="#282b30",
-        fg="#dcddde",
-        font=("Arial", 8),
-    ).pack(anchor="w")
+        tk.Label(
+            self,
+            text="Вставьте 3 ссылки с Flashscore:",
+            bg="#282b30",
+            fg="#dcddde",
+            font=("Arial", 8),
+        ).pack(anchor="w")
 
-    self.urls_text = tk.Text(
-        self,
-        height=3,
-        width=48,
-        bg="#1e2124",
-        fg="white",
-        insertbackground="white",
-        font=("Consolas", 8),
-    )
-    self.urls_text.pack(fill=tk.X, pady=3)
-    self.urls_text.bind("<Control-Cyrillic_em>", self._paste_text)
-    self.urls_text.bind("<Button-3>", self._show_context_menu)
+        self.urls_text = tk.Text(
+            self,
+            height=3,
+            width=48,
+            bg="#1e2124",
+            fg="white",
+            insertbackground="white",
+            font=("Consolas", 8),
+        )
+        self.urls_text.pack(fill=tk.X, pady=3)
+        self.urls_text.bind("<Control-Cyrillic_em>", self._paste_text)
+        self.urls_text.bind("<Button-3>", self._show_context_menu)
 
-    btn_row = tk.Frame(self, bg="#282b30")
-    btn_row.pack(fill=tk.X, pady=2)
-    self.btn_load = tk.Button(
-        btn_row,
-        text="Распознать 3 ссылки",
-        bg="#3ba55c",
-        fg="white",
-        font=("Arial", 8, "bold"),
-        command=self.start_load,
-    )
-    self.btn_load.pack(side=tk.LEFT)
-    tk.Button(
-        btn_row,
-        text="Очистить",
-        bg="#4f545c",
-        fg="white",
-        font=("Arial", 8),
-        command=self.clear_all,
-    ).pack(side=tk.LEFT, padx=5)
+        btn_row = tk.Frame(self, bg="#282b30")
+        btn_row.pack(fill=tk.X, pady=2)
+        self.btn_load = tk.Button(
+            btn_row,
+            text="Распознать 3 ссылки",
+            bg="#3ba55c",
+            fg="white",
+            font=("Arial", 8, "bold"),
+            command=self.start_load,
+        )
+        self.btn_load.pack(side=tk.LEFT)
+        tk.Button(
+            btn_row,
+            text="Очистить",
+            bg="#4f545c",
+            fg="white",
+            font=("Arial", 8),
+            command=self.clear_all,
+        ).pack(side=tk.LEFT, padx=5)
 
-    self.lbl_detected = tk.Label(
-        btn_row,
-        text="Команда: не определена",
-        bg="#282b30",
-        fg="#faa61a",
-        font=("Arial", 8, "bold"),
-    )
-    self.lbl_detected.pack(side=tk.RIGHT)
+        self.lbl_detected = tk.Label(
+            btn_row,
+            text="Команда: не определена",
+            bg="#282b30",
+            fg="#faa61a",
+            font=("Arial", 8, "bold"),
+        )
+        self.lbl_detected.pack(side=tk.RIGHT)
 
-    self.tree = ttk.Treeview(
-        self, columns=("team", "date", "data"), show="headings", height=3
-    )
-    self.tree.heading("team", text="Команда")
-    self.tree.heading("date", text="Дата матча")
-    self.tree.heading("data", text="Данные")
-    self.tree.column("team", width=170, anchor="w")
-    self.tree.column("date", width=100, anchor="center")
-    self.tree.column("data", width=105, anchor="center")
-    self.tree.pack(fill=tk.X, pady=(4, 2))
+        self.tree = ttk.Treeview(
+            self, columns=("team", "date", "data"), show="headings", height=3
+        )
+        self.tree.heading("team", text="Команда")
+        self.tree.heading("date", text="Дата матча")
+        self.tree.heading("data", text="Данные")
+        self.tree.column("team", width=170, anchor="w")
+        self.tree.column("date", width=100, anchor="center")
+        self.tree.column("data", width=105, anchor="center")
+        self.tree.pack(fill=tk.X, pady=(4, 2))
 
-  def _paste_text(self, event=None):
-    try:
-      self.urls_text.insert(tk.INSERT, self.clipboard_get())
-    except tk.TclError:
-      pass
-    return "break"
+    def _paste_text(self, event=None):
+        try:
+            self.urls_text.insert(tk.INSERT, self.clipboard_get())
+        except tk.TclError:
+            pass
+        return "break"
 
-  def _show_context_menu(self, event):
-    menu = tk.Menu(self, tearoff=0)
-    menu.add_command(label="Вставить", command=self._paste_text)
-    menu.add_command(label="Очистить", command=self.clear_all)
-    menu.tk_popup(event.x_root, event.y_root)
-    menu.grab_release()
+    def _show_context_menu(self, event):
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Вставить", command=self._paste_text)
+        menu.add_command(label="Очистить", command=self.clear_all)
+        menu.tk_popup(event.x_root, event.y_root)
+        menu.grab_release()
 
-  def _render_matches(self):
-    for item in self.tree.get_children():
-      self.tree.delete(item)
-    for match in self.matches_data:
-      self.tree.insert(
-          "",
-          tk.END,
-          values=(
-              match.get("team", ""),
-              match.get("date", ""),
-              "Готово (ZIP)" if match.get("sig") is not None else "Ожидает Colab",
-          ),
-      )
+    def _render_matches(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        for match in self.matches_data:
+            self.tree.insert(
+                "",
+                tk.END,
+                values=(
+                    match.get("team", ""),
+                    match.get("date", ""),
+                    "Готово (ZIP)"
+                    if match.get("sig") is not None
+                    else "Ожидает Colab",
+                ),
+            )
 
-  def clear_all(self):
-    self.urls_text.delete("1.0", tk.END)
-    self.team_name = ""
-    self.matches_data = []
-    self.lbl_detected.config(text="Команда: не определена", fg="#faa61a")
-    self._render_matches()
+    def clear_all(self):
+        self.urls_text.delete("1.0", tk.END)
+        self.team_name = ""
+        self.matches_data = []
+        self.lbl_detected.config(text="Команда: не определена", fg="#faa61a")
+        self._render_matches()
 
-  def start_load(self):
-    raw = self.urls_text.get("1.0", tk.END).strip()
-    links = re.findall(r"https?://[^\s]+", raw)
-    if len(links) != 3:
-      messagebox.showwarning(
-          "Нужно 3 ссылки",
-          f"Вставьте ровно 3 ссылки на матчи с Flashscore "
-          f"(распознано: {len(links)}).",
-      )
-      return
+    def start_load(self):
+        raw = self.urls_text.get("1.0", tk.END).strip()
+        links = re.findall(r"https?://[^\s]+", raw)
+        if len(links) != 3:
+            messagebox.showwarning(
+                "Нужно 3 ссылки",
+                f"Вставьте ровно 3 ссылки на матчи с Flashscore "
+                f"(распознано: {len(links)}).",
+            )
+            return
 
-    self.btn_load.config(state=tk.DISABLED)
-    self.status_callback("Распознаём команды и даты по ссылкам Flashscore...")
-    threading.Thread(target=self._worker, args=(links,), daemon=True).start()
+        self.btn_load.config(state=tk.DISABLED)
+        self.status_callback(
+            "Распознаём команды и даты по ссылкам Flashscore..."
+        )
+        threading.Thread(target=self._worker, args=(links,), daemon=True).start()
 
-  def _worker(self, links):
-    try:
-      parsed = [parse_flashscore_url(link) for link in links]
-      counts = Counter(team for home, away, _ in parsed for team in (home, away))
-      main_team, frequency = counts.most_common(1)[0]
-      if frequency < 2:
-        raise ValueError("Не найдена общая команда, повторяющаяся в трех ссылках.")
+    def _worker(self, links):
+        try:
+            parsed = [parse_flashscore_url(link) for link in links]
+            counts = Counter(
+                team for home, away, _ in parsed for team in (home, away)
+            )
+            main_team, frequency = counts.most_common(1)[0]
+            if frequency < 2:
+                raise ValueError(
+                    "Не найдена общая команда, повторяющаяся в трех ссылках."
+                )
 
-      matches = []
-      for link, (home, away, date) in zip(links, parsed):
-        opponent = away if home == main_team else home
-        matches.append({
-            "team": main_team,
-            "opponent": opponent,
-            "date": date,
-            "url": link,
-            "df": None,
-            "sig": None,
-        })
-      self.after(0, lambda: self._on_success(main_team, matches))
-    except Exception as error:
-      self.after(0, lambda err=str(error): self._on_error(err))
+            matches = []
+            for link, (home, away, date) in zip(links, parsed):
+                opponent = away if home == main_team else home
+                matches.append({
+                    "team": main_team,
+                    "opponent": opponent,
+                    "date": date,
+                    "url": link,
+                    "df": None,
+                    "sig": None,
+                })
+            self.after(0, lambda: self._on_success(main_team, matches))
+        except Exception as error:
+            self.after(0, lambda err=str(error): self._on_error(err))
 
-  def _on_success(self, main_team, matches):
-    self.team_name = main_team
-    self.matches_data = matches
-    self.lbl_detected.config(text=f"Команда: {main_team}", fg="#3ba55c")
-    self._render_matches()
-    self.btn_load.config(state=tk.NORMAL)
-    self.status_callback(
-        f"Распознаны 3 матча для «{main_team}». Данные ожидают импорта из Colab."
-    )
+    def _on_success(self, main_team, matches):
+        self.team_name = main_team
+        self.matches_data = matches
+        self.lbl_detected.config(text=f"Команда: {main_team}", fg="#3ba55c")
+        self._render_matches()
+        self.btn_load.config(state=tk.NORMAL)
+        self.status_callback(
+            f"Распознаны 3 матча для «{main_team}». "
+            f"Данные ожидают импорта из Colab."
+        )
 
-  def _on_error(self, error_message):
-    self.btn_load.config(state=tk.NORMAL)
-    self.status_callback("Ошибка распознавания ссылок.")
-    messagebox.showerror("Ошибка", error_message)
+    def _on_error(self, error_message):
+        self.btn_load.config(state=tk.NORMAL)
+        self.status_callback("Ошибка распознавания ссылок.")
+        messagebox.showerror("Ошибка", error_message)
 
 
 class FootballTacticsApp:
 
-  def __init__(self, root):
-    self.root = root
-    self.root.title("FOOTBALL TACTICS ANALYZER — Сравнение по 3 матчам")
-    self.root.geometry("1220x780")
-    self.root.configure(bg="#18191c")
-    self.status_var = tk.StringVar(
-        value="Готов к работе. Вставьте 3 ссылки Flashscore на вкладке 1."
-    )
-    self.export_rows = []
-    self.pair_lookup = {}
-    self._build_ui()
-
-  def _build_ui(self):
-    header = tk.Frame(self.root, bg="#202225", pady=6, padx=12)
-    header.pack(fill=tk.X)
-    tk.Label(
-        header,
-        text="FOOTBALL TACTICS ANALYZER",
-        bg="#202225",
-        fg="white",
-        font=("Arial", 14, "bold"),
-    ).pack(side=tk.LEFT)
-    tk.Label(
-        header,
-        textvariable=self.status_var,
-        bg="#202225",
-        fg="#faa61a",
-        font=("Arial", 9),
-    ).pack(side=tk.RIGHT)
-
-    toolbar = tk.Frame(self.root, bg="#202225", padx=12, pady=4)
-    toolbar.pack(fill=tk.X)
-    tk.Button(
-        toolbar,
-        text="1. Экспортировать задание для Colab (JSON)",
-        command=self.export_colab_task,
-    ).pack(side=tk.LEFT, padx=(0, 6))
-    tk.Button(
-        toolbar,
-        text="2. Загрузить результаты из Colab (ZIP)",
-        command=self.import_colab_zip,
-    ).pack(side=tk.LEFT, padx=6)
-    tk.Button(
-        toolbar,
-        text="🔄 Сбросить всё",
-        bg="#4f545c",
-        fg="white",
-        command=self.reset_all,
-    ).pack(side=tk.RIGHT)
-
-    style = ttk.Style()
-    style.theme_use("clam")
-    self.notebook = ttk.Notebook(self.root)
-    self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
-
-    tab1 = tk.Frame(self.notebook, bg="#1e2124", padx=15, pady=15)
-    self.notebook.add(tab1, text=" 1. Основная команда ")
-    self.main_block = TeamBlockWidget(
-        tab1,
-        "ОСНОВНАЯ КОМАНДА (3 матча)",
-        "#ff6b6b",
-        self.status_var.set,
-        "main",
-    )
-    self.main_block.pack(fill=tk.X, pady=5)
-
-    tab2 = tk.Frame(self.notebook, bg="#1e2124", padx=10, pady=10)
-    self.notebook.add(tab2, text=" 2. Пять кандидатов ")
-    grid_frame = tk.Frame(tab2, bg="#1e2124")
-    grid_frame.pack(fill=tk.BOTH, expand=True)
-    self.cand_blocks = []
-    for index in range(5):
-      row, column = divmod(index, 2)
-      block = TeamBlockWidget(
-          grid_frame,
-          f"Кандидат {index + 1}",
-          "#4dabf7",
-          self.status_var.set,
-          f"cand_{index + 1}",
-      )
-      block.grid(row=row, column=column, padx=6, pady=4, sticky="nsew")
-      self.cand_blocks.append(block)
-    grid_frame.columnconfigure(0, weight=1)
-    grid_frame.columnconfigure(1, weight=1)
-
-    tab3 = tk.Frame(self.notebook, bg="#1e2124", padx=10, pady=10)
-    self.notebook.add(tab3, text=" 3. ТОП-3 и отчет ")
-    ctrl_bar = tk.Frame(tab3, bg="#1e2124")
-    ctrl_bar.pack(fill=tk.X, pady=(0, 8))
-    tk.Button(
-        ctrl_bar,
-        text="▶ ЗАПУСТИТЬ СРАВНЕНИЕ (ТОП-3)",
-        bg="#5865f2",
-        fg="white",
-        font=("Arial", 10, "bold"),
-        padx=14,
-        pady=6,
-        command=self.run_comparison,
-    ).pack(side=tk.LEFT)
-    self.btn_export = tk.Button(
-        ctrl_bar,
-        text="💾 Экспортировать Excel, CSV и PNG",
-        bg="#3ba55c",
-        fg="white",
-        font=("Arial", 9, "bold"),
-        padx=12,
-        pady=6,
-        state=tk.DISABLED,
-        command=self.export_results,
-    )
-    self.btn_export.pack(side=tk.LEFT, padx=10)
-
-    split = tk.PanedWindow(tab3, orient=tk.HORIZONTAL, bg="#1e2124", sashwidth=5)
-    split.pack(fill=tk.BOTH, expand=True)
-    left_results = tk.Frame(split, bg="#282b30")
-    split.add(left_results, width=650)
-    columns = ("main_team", "main_date", "comp_team", "comp_date")
-    self.res_tree = ttk.Treeview(
-        left_results, columns=columns, show="headings", height=16
-    )
-    self.res_tree.heading("main_team", text="Основная команда / Схожесть")
-    self.res_tree.heading("main_date", text="Дата матча (Осн.)")
-    self.res_tree.heading("comp_team", text="Команда сравнения")
-    self.res_tree.heading("comp_date", text="Дата матча (Сравн.)")
-    self.res_tree.column("main_team", width=210, anchor="w")
-    self.res_tree.column("main_date", width=115, anchor="center")
-    self.res_tree.column("comp_team", width=190, anchor="w")
-    self.res_tree.column("comp_date", width=115, anchor="center")
-    self.res_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
-    self.res_tree.bind("<<TreeviewSelect>>", self.on_row_select)
-
-    right_results = tk.Frame(split, bg="#1e2124")
-    split.add(right_results)
-    self.fig, self.ax = plt.subplots(figsize=(5.2, 4.2), facecolor="#1e2124")
-    self.canvas = FigureCanvasTkAgg(self.fig, master=right_results)
-    self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-    self._draw_empty_pitch("Выберите подстроку для просмотра тепловой карты")
-
-  def _draw_empty_pitch(self, title):
-    self.ax.clear()
-    self.ax.set_xlim(0, 105)
-    self.ax.set_ylim(0, 68)
-    self.ax.set_facecolor("#24292e")
-    self.ax.add_patch(
-        patches.Rectangle(
-            (0, 0), 105, 68, linewidth=1.3, edgecolor="#c7d5cc", facecolor="none"
+    def __init__(self, root):
+        self.root = root
+        self.root.title("FOOTBALL TACTICS ANALYZER — Сравнение по 3 матчам")
+        self.root.geometry("1220x780")
+        self.root.configure(bg="#18191c")
+        self.status_var = tk.StringVar(
+            value="Готов к работе. Вставьте 3 ссылки Flashscore на вкладке 1."
         )
-    )
-    self.ax.plot([52.5, 52.5], [0, 68], color="#c7d5cc", linewidth=1.0)
-    self.ax.add_patch(
-        patches.Circle(
-            (52.5, 34), 9.15, linewidth=1.0, edgecolor="#c7d5cc", facecolor="none"
+        self.export_rows = []
+        self.pair_lookup = {}
+        self._build_ui()
+
+    def _build_ui(self):
+        header = tk.Frame(self.root, bg="#202225", pady=6, padx=12)
+        header.pack(fill=tk.X)
+        tk.Label(
+            header,
+            text="FOOTBALL TACTICS ANALYZER",
+            bg="#202225",
+            fg="white",
+            font=("Arial", 14, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            header,
+            textvariable=self.status_var,
+            bg="#202225",
+            fg="#faa61a",
+            font=("Arial", 9),
+        ).pack(side=tk.RIGHT)
+
+        toolbar = tk.Frame(self.root, bg="#202225", padx=12, pady=4)
+        toolbar.pack(fill=tk.X)
+        tk.Button(
+            toolbar,
+            text="1. Экспортировать задание для Colab (JSON)",
+            command=self.export_colab_task,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Button(
+            toolbar,
+            text="2. Загрузить результаты из Colab (ZIP)",
+            command=self.import_colab_zip,
+        ).pack(side=tk.LEFT, padx=6)
+        tk.Button(
+            toolbar,
+            text="🔄 Сбросить всё",
+            bg="#4f545c",
+            fg="white",
+            command=self.reset_all,
+        ).pack(side=tk.RIGHT)
+
+        style = ttk.Style()
+        style.theme_use("clam")
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+
+        tab1 = tk.Frame(self.notebook, bg="#1e2124", padx=15, pady=15)
+        self.notebook.add(tab1, text=" 1. Основная команда ")
+        self.main_block = TeamBlockWidget(
+            tab1,
+            "ОСНОВНАЯ КОМАНДА (3 матча)",
+            "#ff6b6b",
+            self.status_var.set,
+            "main",
         )
-    )
-    self.ax.set_xticks([])
-    self.ax.set_yticks([])
-    self.ax.set_title(title, color="white", fontsize=9)
-    self.canvas.draw()
+        self.main_block.pack(fill=tk.X, pady=5)
 
-  def export_colab_task(self):
-    if len(self.main_block.matches_data) != 3:
-      messagebox.showwarning(
-          "Нет основной команды", "Сначала распознайте 3 ссылки основной команды."
-      )
-      return
-    candidate_blocks = [block for block in self.cand_blocks if block.matches_data]
-    if not candidate_blocks:
-      messagebox.showwarning(
-          "Нет кандидатов", "Распознайте 3 ссылки хотя бы одного кандидата."
-      )
-      return
+        tab2 = tk.Frame(self.notebook, bg="#1e2124", padx=10, pady=10)
+        self.notebook.add(tab2, text=" 2. Пять кандидатов ")
+        grid_frame = tk.Frame(tab2, bg="#1e2124")
+        grid_frame.pack(fill=tk.BOTH, expand=True)
+        self.cand_blocks = []
+        for index in range(5):
+            row, column = divmod(index, 2)
+            block = TeamBlockWidget(
+                grid_frame,
+                f"Кандидат {index + 1}",
+                "#4dabf7",
+                self.status_var.set,
+                f"cand_{index + 1}",
+            )
+            block.grid(row=row, column=column, padx=6, pady=4, sticky="nsew")
+            self.cand_blocks.append(block)
+        grid_frame.columnconfigure(0, weight=1)
+        grid_frame.columnconfigure(1, weight=1)
 
-    matches = []
-    for block in [self.main_block, *candidate_blocks]:
-      for match_index, match in enumerate(block.matches_data, 1):
-        matches.append({
-            "slot_id": block.slot_id,
-            "match_idx": match_index,
-            "team": match["team"],
-            "opponent": match["opponent"],
-            "date": match["date"],
-            "url": match["url"],
-        })
-
-       output_path = filedialog.asksaveasfilename(
-        title="Сохранить задание для Colab",
-        defaultextension=".json",
-        initialfile="task_for_colab.json",
-        filetypes=[("JSON files", "*.json")],
-    )
-    if not output_path:
-      return
-    with open(output_path, "w", encoding="utf-8") as output_file:
-      json.dump({"matches": matches}, output_file, ensure_ascii=False, indent=2)
-    self.status_var.set(f"Задание Colab сохранено: {output_path}")
-    messagebox.showinfo("Сохранено", f"Файл задания сохранён:\n{output_path}")
-
-
-  def import_colab_zip(self):
-    zip_path = filedialog.askopenfilename(
-        title="Выберите ZIP с результатами Colab",
-        filetypes=[("ZIP archive", "*.zip")],
-    )
-    if not zip_path:
-      return
-    try:
-      self._load_colab_zip(zip_path)
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        BadZipFile,
-        pd.errors.ParserError,
-        pd.errors.EmptyDataError,
-    ) as error:
-      messagebox.showerror("Ошибка импорта ZIP", str(error))
-      self.status_var.set("Не удалось загрузить результаты Colab.")
-
-  def _load_colab_zip(self, zip_path):
-    with ZipFile(zip_path) as archive:
-      names = archive.namelist()
-      manifest = {}
-      manifest_name = next(
-          (name for name in names if os.path.basename(name) == "manifest.json"),
-          None,
-      )
-      if manifest_name:
-        manifest = json.loads(archive.read(manifest_name).decode("utf-8"))
-      manifest_matches = manifest.get("matches", []) if isinstance(manifest, dict) else []
-      indexed_metadata = {}
-      for item in manifest_matches:
-        if isinstance(item, dict) and item.get("slot_id") is not None:
-          indexed_metadata[
-              (str(item["slot_id"]), int(item.get("match_idx", 0)))
-          ] = item
-
-      csv_files = []
-      for name in names:
-        match = re.fullmatch(
-            r"(?:.*/)?(main|cand_[1-5])_([1-3])\.csv",
-            name,
-            flags=re.IGNORECASE,
+        tab3 = tk.Frame(self.notebook, bg="#1e2124", padx=10, pady=10)
+        self.notebook.add(tab3, text=" 3. ТОП-3 и отчет ")
+        ctrl_bar = tk.Frame(tab3, bg="#1e2124")
+        ctrl_bar.pack(fill=tk.X, pady=(0, 8))
+        tk.Button(
+            ctrl_bar,
+            text="▶ ЗАПУСТИТЬ СРАВНЕНИЕ (ТОП-3)",
+            bg="#5865f2",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=14,
+            pady=6,
+            command=self.run_comparison,
+        ).pack(side=tk.LEFT)
+        self.btn_export = tk.Button(
+            ctrl_bar,
+            text="💾 Экспортировать Excel, CSV и PNG",
+            bg="#3ba55c",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            padx=12,
+            pady=6,
+            state=tk.DISABLED,
+            command=self.export_results,
         )
-        if match:
-          csv_files.append((name, match.group(1).lower(), int(match.group(2))))
-      if not csv_files:
-        raise ValueError("В ZIP не найдены файлы main_1.csv или cand_1_2.csv.")
+        self.btn_export.pack(side=tk.LEFT, padx=10)
 
-      block_by_slot = {"main": self.main_block}
-      block_by_slot.update({block.slot_id: block for block in self.cand_blocks})
-      imported = 0
-      for filename, slot_id, match_index in csv_files:
-        block = block_by_slot[slot_id]
-        metadata = indexed_metadata.get((slot_id, match_index), {})
-        existing = (
-            block.matches_data[match_index - 1]
-            if len(block.matches_data) >= match_index
-            else {}
+        split = tk.PanedWindow(
+            tab3, orient=tk.HORIZONTAL, bg="#1e2124", sashwidth=5
         )
-        with archive.open(filename) as csv_file:
-          df = pd.read_csv(csv_file, sep=";")
-        required = {"position", "field_x", "field_y"}
-        missing = required.difference(df.columns)
-        if missing:
-          raise ValueError(
-              f"{filename}: отсутствуют обязательные столбцы "
-              f"{', '.join(sorted(missing))}."
-          )
-        csv_teams = []
-        if "team" in df:
-          csv_teams = [
-              str(team)
-              for team in df["team"].dropna().unique()
-              if str(team).strip()
-          ]
-        team_name = metadata.get(
-            "team",
-            existing.get("team", block.team_name or (csv_teams[0] if csv_teams else "")),
+        split.pack(fill=tk.BOTH, expand=True)
+        left_results = tk.Frame(split, bg="#282b30")
+        split.add(left_results, width=650)
+        columns = ("main_team", "main_date", "comp_team", "comp_date")
+        self.res_tree = ttk.Treeview(
+            left_results, columns=columns, show="headings", height=16
         )
-        opponent_name = metadata.get(
-            "opponent",
-            existing.get(
-                "opponent",
-                next((team for team in csv_teams if team != team_name), ""),
-            ),
+        self.res_tree.heading(
+            "main_team", text="Основная команда / Схожесть"
         )
-        date_column = next(
-            (column for column in ("date", "match_date") if column in df),
-            None,
+        self.res_tree.heading("main_date", text="Дата матча (Осн.)")
+        self.res_tree.heading("comp_team", text="Команда сравнения")
+        self.res_tree.heading("comp_date", text="Дата матча (Сравн.)")
+        self.res_tree.column("main_team", width=210, anchor="w")
+        self.res_tree.column("main_date", width=115, anchor="center")
+        self.res_tree.column("comp_team", width=190, anchor="w")
+        self.res_tree.column("comp_date", width=115, anchor="center")
+        self.res_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        self.res_tree.bind("<<TreeviewSelect>>", self.on_row_select)
+
+        right_results = tk.Frame(split, bg="#1e2124")
+        split.add(right_results)
+        self.fig, self.ax = plt.subplots(
+            figsize=(5.2, 4.2), facecolor="#1e2124"
         )
-        csv_date = (
-            str(df[date_column].dropna().iloc[0])
-            if date_column and not df[date_column].dropna().empty
-            else ""
+        self.canvas = FigureCanvasTkAgg(self.fig, master=right_results)
+        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self._draw_empty_pitch(
+            "Выберите подстроку для просмотра тепловой карты"
         )
-        match_data = {
-            "team": team_name,
-            "opponent": opponent_name,
-            "date": metadata.get("date", existing.get("date", csv_date)),
-            "url": metadata.get("url", existing.get("url", "")),
-            "df": df,
-            "sig": build_match_signature(df),
-        }
-        while len(block.matches_data) < match_index:
-          block.matches_data.append({})
-        block.matches_data[match_index - 1] = match_data
-        if match_data["team"]:
-          block.team_name = match_data["team"]
-          block.lbl_detected.config(
-              text=f"Команда: {block.team_name}", fg="#3ba55c"
-          )
-        imported += 1
 
-      for block in block_by_slot.values():
-        block._render_matches()
-    self.status_var.set(f"Импортировано CSV из Colab: {imported}.")
-
-  def run_comparison(self):
-    if len(self.main_block.matches_data) < 3 or any(
-        match.get("sig") is None for match in self.main_block.matches_data[:3]
-    ):
-      messagebox.showwarning(
-          "Нет данных",
-          "Загрузите 3 матча основной команды из ZIP Colab.",
-      )
-      return
-    candidate_matches = [
-        match
-        for block in self.cand_blocks
-        for match in block.matches_data
-        if match.get("sig") is not None
-    ]
-    if not candidate_matches:
-      messagebox.showwarning(
-          "Нет кандидатов", "Загрузите данные хотя бы одного кандидата из ZIP Colab."
-      )
-      return
-
-    for item in self.res_tree.get_children():
-      self.res_tree.delete(item)
-    self.export_rows = []
-    self.pair_lookup = {}
-
-    for match_index, main_match in enumerate(self.main_block.matches_data[:3], 1):
-      parent_id = self.res_tree.insert(
-          "",
-          tk.END,
-          open=True,
-          values=(
-              f"{main_match['team']} (Матч {match_index})",
-              main_match["date"],
-              "",
-              "",
-          ),
-      )
-      scored = sorted(
-          (
-              (compute_similarity(main_match["sig"], candidate["sig"]), candidate)
-              for candidate in candidate_matches
-          ),
-          key=lambda pair: pair[0],
-          reverse=True,
-      )
-      for rank, (percentage, candidate) in enumerate(scored[:3], 1):
-        row_id = self.res_tree.insert(
-            parent_id,
-            tk.END,
-            values=(
-                f"↳ #{rank}: {percentage}%",
-                main_match["date"],
-                candidate["team"],
-                candidate["date"],
-            ),
+    def _draw_empty_pitch(self, title):
+        self.ax.clear()
+        self.ax.set_xlim(0, 105)
+        self.ax.set_ylim(0, 68)
+        self.ax.set_facecolor("#24292e")
+        self.ax.add_patch(
+            patches.Rectangle(
+                (0, 0),
+                105,
+                68,
+                linewidth=1.3,
+                edgecolor="#c7d5cc",
+                facecolor="none",
+            )
         )
-        self.pair_lookup[row_id] = (main_match, candidate, percentage)
-        self.export_rows.append({
-            "Основная команда": main_match["team"],
-            "Дата матча (Основная)": main_match["date"],
-            "Команда сравнения": candidate["team"],
-            "Дата матча (Сравнение)": candidate["date"],
-            "Место в ТОП-3": rank,
-            "Соответствие (%)": percentage,
-        })
-
-    self.btn_export.config(state=tk.NORMAL)
-    self.status_var.set("Сравнение завершено. Выведены ТОП-3 для каждого матча.")
-
-  def _draw_match_overlay(self, main_match, candidate, percentage):
-    self._draw_empty_pitch(
-        f"{main_match['team']} ({main_match['date']}) vs "
-        f"{candidate['team']} ({candidate['date']}) | {percentage}%"
-    )
-    for df, cmap, filled in (
-        (main_match["df"], "Reds", True),
-        (candidate["df"], "Blues", False),
-    ):
-      if df.empty:
-        continue
-      heat, x_edges, y_edges = np.histogram2d(
-          df["field_x"],
-          df["field_y"],
-          bins=[52, 34],
-          range=[[0, 105], [0, 68]],
-      )
-      if not np.any(heat):
-        continue
-      if filled:
-        self.ax.imshow(
-            heat.T,
-            origin="lower",
-            extent=[x_edges[0], x_edges[-1], y_edges[0], y_edges[-1]],
-            cmap=cmap,
-            alpha=0.55,
-            aspect="auto",
+        self.ax.plot([52.5, 52.5], [0, 68], color="#c7d5cc", linewidth=1.0)
+        self.ax.add_patch(
+            patches.Circle(
+                (52.5, 34),
+                9.15,
+                linewidth=1.0,
+                edgecolor="#c7d5cc",
+                facecolor="none",
+            )
         )
-      elif np.count_nonzero(heat) > 1 and heat.max() > heat.min():
-        x_centers = (x_edges[:-1] + x_edges[1:]) / 2
-        y_centers = (y_edges[:-1] + y_edges[1:]) / 2
-        levels = np.unique(np.percentile(heat[heat > 0], [50, 75, 90]))
-        levels = levels[(levels > 0) & (levels < heat.max())]
-        if not len(levels):
-          levels = None
-        self.ax.contour(
-            x_centers,
-            y_centers,
-            heat.T,
-            levels=levels,
-            cmap=cmap,
-            linewidths=1.5,
+        self.ax.set_xticks([])
+        self.ax.set_yticks([])
+        self.ax.set_title(title, color="white", fontsize=9)
+        self.canvas.draw()
+
+    def export_colab_task(self):
+        if len(self.main_block.matches_data) != 3:
+            messagebox.showwarning(
+                "Нет основной команды",
+                "Сначала распознайте 3 ссылки основной команды.",
+            )
+            return
+        candidate_blocks = [
+            block for block in self.cand_blocks if block.matches_data
+        ]
+        if not candidate_blocks:
+            messagebox.showwarning(
+                "Нет кандидатов",
+                "Распознайте 3 ссылки хотя бы одного кандидата.",
+            )
+            return
+
+        matches = []
+        for block in [self.main_block, *candidate_blocks]:
+            for match_index, match in enumerate(block.matches_data, 1):
+                matches.append({
+                    "slot_id": block.slot_id,
+                    "match_idx": match_index,
+                    "team": match["team"],
+                    "opponent": match["opponent"],
+                    "date": match["date"],
+                    "url": match["url"],
+                })
+
+        output_path = filedialog.asksaveasfilename(
+            title="Сохранить задание для Colab",
+            defaultextension=".json",
+            initialfile="task_for_colab.json",
+            filetypes=[("JSON files", "*.json")],
         )
-      else:
-        y_index, x_index = np.argwhere(heat > 0)[0]
-        self.ax.scatter(
-            (x_edges[x_index] + x_edges[x_index + 1]) / 2,
-            (y_edges[y_index] + y_edges[y_index + 1]) / 2,
-            color="blue",
-            s=30,
+        if not output_path:
+            return
+        with open(output_path, "w", encoding="utf-8") as output_file:
+            json.dump(
+                {"matches": matches}, output_file, ensure_ascii=False, indent=2
+            )
+        self.status_var.set(f"Задание Colab сохранено: {output_path}")
+        messagebox.showinfo(
+            "Сохранено", f"Файл задания сохранён:\n{output_path}"
         )
-    self.canvas.draw()
 
-  def on_row_select(self, event=None):
-    selection = self.res_tree.selection()
-    if not selection or selection[0] not in self.pair_lookup:
-      return
-    self._draw_match_overlay(*self.pair_lookup[selection[0]])
+    def import_colab_zip(self):
+        zip_path = filedialog.askopenfilename(
+            title="Выберите ZIP с результатами Colab",
+            filetypes=[("ZIP archive", "*.zip")],
+        )
+        if not zip_path:
+            return
+        try:
+            self._load_colab_zip(zip_path)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            BadZipFile,
+            pd.errors.ParserError,
+            pd.errors.EmptyDataError,
+        ) as error:
+            messagebox.showerror("Ошибка импорта ZIP", str(error))
+            self.status_var.set("Не удалось загрузить результаты Colab.")
 
-  def export_results(self):
-    if not self.export_rows:
-      return
-    first_main = self.main_block.matches_data[0]
-    safe_team = re.sub(r'[<>:"/\\|?*]+', "_", first_main["team"]).strip(" .")
-    safe_date = re.sub(r'[<>:"/\\|?*]+', "_", first_main["date"]).strip(" .")
-    base_name = f"TOP3_{safe_team}_{safe_date}"
-    report = pd.DataFrame(self.export_rows)
-    try:
-      report.to_excel(f"{base_name}.xlsx", index=False)
-    except ImportError as error:
-      messagebox.showerror(
-          "Не удалось сохранить Excel",
-          f"Для экспорта XLSX нужен openpyxl: {error}",
-      )
-      return
-    report.to_csv(f"{base_name}.csv", index=False, sep=";")
-    if self.pair_lookup:
-      first_pair = next(iter(self.pair_lookup.values()))
-      self._draw_match_overlay(*first_pair)
-      self.fig.savefig(f"Heatmap_{safe_team}_{safe_date}.png", dpi=160)
-    messagebox.showinfo(
-        "Сохранено",
-        f"Сохранены {base_name}.xlsx, {base_name}.csv и "
-        f"Heatmap_{safe_team}_{safe_date}.png.",
-    )
+    def _load_colab_zip(self, zip_path):
+        with ZipFile(zip_path) as archive:
+            names = archive.namelist()
+            manifest = {}
+            manifest_name = next(
+                (
+                    name
+                    for name in names
+                    if os.path.basename(name) == "manifest.json"
+                ),
+                None,
+            )
+            if manifest_name:
+                manifest = json.loads(
+                    archive.read(manifest_name).decode("utf-8")
+                )
+            manifest_matches = (
+                manifest.get("matches", [])
+                if isinstance(manifest, dict)
+                else []
+            )
+            indexed_metadata = {}
+            for item in manifest_matches:
+                if isinstance(item, dict) and item.get("slot_id") is not None:
+                    indexed_metadata[
+                        (str(item["slot_id"]), int(item.get("match_idx", 0)))
+                    ] = item
 
-  def reset_all(self):
-    self.main_block.clear_all()
-    for block in self.cand_blocks:
-      block.clear_all()
-    for item in self.res_tree.get_children():
-      self.res_tree.delete(item)
-    self.export_rows = []
-    self.pair_lookup = {}
-    self.btn_export.config(state=tk.DISABLED)
-    self._draw_empty_pitch("Выберите подстроку для просмотра тепловой карты")
-    self.status_var.set("Все карточки, результаты и график очищены.")
+            csv_files = []
+            for name in names:
+                match = re.fullmatch(
+                    r"(?:.*/)?(main|cand_[1-5])_([1-3])\.csv",
+                    name,
+                    flags=re.IGNORECASE,
+                )
+                if match:
+                    csv_files.append(
+                        (name, match.group(1).lower(), int(match.group(2)))
+                    )
+            if not csv_files:
+                raise ValueError(
+                    "В ZIP не найдены файлы main_1.csv или cand_1_2.csv."
+                )
+
+            block_by_slot = {"main": self.main_block}
+            block_by_slot.update(
+                {block.slot_id: block for block in self.cand_blocks}
+            )
+            imported = 0
+            for filename, slot_id, match_index in csv_files:
+                block = block_by_slot[slot_id]
+                metadata = indexed_metadata.get((slot_id, match_index), {})
+                existing = (
+                    block.matches_data[match_index - 1]
+                    if len(block.matches_data) >= match_index
+                    else {}
+                )
+                with archive.open(filename) as csv_file:
+                    df = pd.read_csv(csv_file, sep=";")
+                required = {"position", "field_x", "field_y"}
+                missing = required.difference(df.columns)
+                if missing:
+                    raise ValueError(
+                        f"{filename}: отсутствуют обязательные столбцы "
+                        f"{', '.join(sorted(missing))}."
+                    )
+                csv_teams = []
+                if "team" in df:
+                    csv_teams = [
+                        str(team)
+                        for team in df["team"].dropna().unique()
+                        if str(team).strip()
+                    ]
+                team_name = metadata.get(
+                    "team",
+                    existing.get(
+                        "team",
+                        block.team_name
+                        or (csv_teams[0] if csv_teams else ""),
+                    ),
+                )
+                opponent_name = metadata.get(
+                    "opponent",
+                    existing.get(
+                        "opponent",
+                        next(
+                            (
+                                team
+                                for team in csv_teams
+                                if team != team_name
+                            ),
+                            "",
+                        ),
+                    ),
+                )
+                date_column = next(
+                    (
+                        column
+                        for column in ("date", "match_date")
+                        if column in df
+                    ),
+                    None,
+                )
+                csv_date = (
+                    str(df[date_column].dropna().iloc[0])
+                    if date_column
+                    and not df[date_column].dropna().empty
+                    else ""
+                )
+                match_data = {
+                    "team": team_name,
+                    "opponent": opponent_name,
+                    "date": metadata.get(
+                        "date", existing.get("date", csv_date)
+                    ),
+                    "url": metadata.get("url", existing.get("url", "")),
+                    "df": df,
+                    "sig": build_match_signature(df),
+                }
+                while len(block.matches_data) < match_index:
+                    block.matches_data.append({})
+                block.matches_data[match_index - 1] = match_data
+                if match_data["team"]:
+                    block.team_name = match_data["team"]
+                    block.lbl_detected.config(
+                        text=f"Команда: {block.team_name}", fg="#3ba55c"
+                    )
+                imported += 1
+
+            for block in block_by_slot.values():
+                block._render_matches()
+        self.status_var.set(f"Импортировано CSV из Colab: {imported}.")
+
+    def run_comparison(self):
+        if len(self.main_block.matches_data) < 3 or any(
+            match.get("sig") is None
+            for match in self.main_block.matches_data[:3]
+        ):
+            messagebox.showwarning(
+                "Нет данных",
+                "Загрузите 3 матча основной команды из ZIP Colab.",
+            )
+            return
+        candidate_matches = [
+            match
+            for block in self.cand_blocks
+            for match in block.matches_data
+            if match.get("sig") is not None
+        ]
+        if not candidate_matches:
+            messagebox.showwarning(
+                "Нет кандидатов",
+                "Загрузите данные хотя бы одного кандидата из ZIP Colab.",
+            )
+            return
+
+        for item in self.res_tree.get_children():
+            self.res_tree.delete(item)
+        self.export_rows = []
+        self.pair_lookup = {}
+
+        for match_index, main_match in enumerate(
+            self.main_block.matches_data[:3], 1
+        ):
+            parent_id = self.res_tree.insert(
+                "",
+                tk.END,
+                open=True,
+                values=(
+                    f"{main_match['team']} (Матч {match_index})",
+                    main_match["date"],
+                    "",
+                    "",
+                ),
+            )
+            scored = sorted(
+                (
+                    (
+                        compute_similarity(
+                            main_match["sig"], candidate["sig"]
+                        ),
+                        candidate,
+                    )
+                    for candidate in candidate_matches
+                ),
+                key=lambda pair: pair[0],
+                reverse=True,
+            )
+            for rank, (percentage, candidate) in enumerate(scored[:3], 1):
+                row_id = self.res_tree.insert(
+                    parent_id,
+                    tk.END,
+                    values=(
+                        f"↳ #{rank}: {percentage}%",
+                        main_match["date"],
+                        candidate["team"],
+                        candidate["date"],
+                    ),
+                )
+                self.pair_lookup[row_id] = (
+                    main_match,
+                    candidate,
+                    percentage,
+                )
+                self.export_rows.append({
+                    "Основная команда": main_match["team"],
+                    "Дата матча (Основная)": main_match["date"],
+                    "Команда сравнения": candidate["team"],
+                    "Дата матча (Сравнение)": candidate["date"],
+                    "Место в ТОП-3": rank,
+                    "Соответствие (%)": percentage,
+                })
+
+        self.btn_export.config(state=tk.NORMAL)
+        self.status_var.set(
+            "Сравнение завершено. Выведены ТОП-3 для каждого матча."
+        )
+
+    def _draw_match_overlay(self, main_match, candidate, percentage):
+        self._draw_empty_pitch(
+            f"{main_match['team']} ({main_match['date']}) vs "
+            f"{candidate['team']} ({candidate['date']}) | {percentage}%"
+        )
+        for df, cmap, filled in (
+            (main_match["df"], "Reds", True),
+            (candidate["df"], "Blues", False),
+        ):
+            if df.empty:
+                continue
+            heat, x_edges, y_edges = np.histogram2d(
+                df["field_x"],
+                df["field_y"],
+                bins=[52, 34],
+                range=[[0, 105], [0, 68]],
+            )
+            if not np.any(heat):
+                continue
+            if filled:
+                self.ax.imshow(
+                    heat.T,
+                    origin="lower",
+                    extent=[
+                        x_edges[0],
+                        x_edges[-1],
+                        y_edges[0],
+                        y_edges[-1],
+                    ],
+                    cmap=cmap,
+                    alpha=0.55,
+                    aspect="auto",
+                )
+            elif np.count_nonzero(heat) > 1 and heat.max() > heat.min():
+                x_centers = (x_edges[:-1] + x_edges[1:]) / 2
+                y_centers = (y_edges[:-1] + y_edges[1:]) / 2
+                levels = np.unique(
+                    np.percentile(heat[heat > 0], [50, 75, 90])
+                )
+                levels = levels[
+                    (levels > 0) & (levels < heat.max())
+                ]
+                if not len(levels):
+                    levels = None
+                self.ax.contour(
+                    x_centers,
+                    y_centers,
+                    heat.T,
+                    levels=levels,
+                    cmap=cmap,
+                    linewidths=1.5,
+                )
+            else:
+                y_index, x_index = np.argwhere(heat > 0)[0]
+                self.ax.scatter(
+                    (x_edges[x_index] + x_edges[x_index + 1]) / 2,
+                    (y_edges[y_index] + y_edges[y_index + 1]) / 2,
+                    color="blue",
+                    s=30,
+                )
+        self.canvas.draw()
+
+    def on_row_select(self, event=None):
+        selection = self.res_tree.selection()
+        if not selection or selection[0] not in self.pair_lookup:
+            return
+        self._draw_match_overlay(*self.pair_lookup[selection[0]])
+
+    def export_results(self):
+        if not self.export_rows:
+            return
+        first_main = self.main_block.matches_data[0]
+        safe_team = re.sub(
+            r'[<>:"/\\|?*]+', "_", first_main["team"]
+        ).strip(" .")
+        safe_date = re.sub(
+            r'[<>:"/\\|?*]+', "_", first_main["date"]
+        ).strip(" .")
+        base_name = f"TOP3_{safe_team}_{safe_date}"
+
+        xlsx_path = filedialog.asksaveasfilename(
+            title="Сохранить Excel-отчёт",
+            defaultextension=".xlsx",
+            initialfile=f"{base_name}.xlsx",
+            filetypes=[("Excel files", "*.xlsx")],
+        )
+        if not xlsx_path:
+            return
+
+        report = pd.DataFrame(self.export_rows)
+        try:
+            report.to_excel(xlsx_path, index=False)
+        except ImportError as error:
+            messagebox.showerror(
+                "Не удалось сохранить Excel",
+                f"Для экспорта XLSX нужен openpyxl: {error}",
+            )
+            return
+
+        output_dir = os.path.dirname(xlsx_path) or "."
+        stem = os.path.splitext(os.path.basename(xlsx_path))[0]
+        csv_path = os.path.join(output_dir, f"{stem}.csv")
+        png_path = os.path.join(
+            output_dir, f"Heatmap_{safe_team}_{safe_date}.png"
+        )
+
+        report.to_csv(csv_path, index=False, sep=";")
+        if self.pair_lookup:
+            first_pair = next(iter(self.pair_lookup.values()))
+            self._draw_match_overlay(*first_pair)
+            self.fig.savefig(png_path, dpi=160)
+
+        messagebox.showinfo(
+            "Сохранено",
+            "Сохранены файлы:\n"
+            f"{xlsx_path}\n"
+            f"{csv_path}\n"
+            f"{png_path}",
+        )
+
+    def reset_all(self):
+        self.main_block.clear_all()
+        for block in self.cand_blocks:
+            block.clear_all()
+        for item in self.res_tree.get_children():
+            self.res_tree.delete(item)
+        self.export_rows = []
+        self.pair_lookup = {}
+        self.btn_export.config(state=tk.DISABLED)
+        self._draw_empty_pitch(
+            "Выберите подстроку для просмотра тепловой карты"
+        )
+        self.status_var.set(
+            "Все карточки, результаты и график очищены."
+        )
 
 
 if __name__ == "__main__":
-  root = tk.Tk()
-  app = FootballTacticsApp(root)
-  root.mainloop()
+    root = tk.Tk()
+    app = FootballTacticsApp(root)
+    root.mainloop()
