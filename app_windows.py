@@ -1,4 +1,6 @@
 from collections import Counter
+from datetime import datetime
+import re
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -16,7 +18,6 @@ import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
-
 
 class TeamBlockWidget(tk.LabelFrame):
 
@@ -36,7 +37,7 @@ class TeamBlockWidget(tk.LabelFrame):
 
     tk.Label(
         self,
-        text="Вставьте 3 ссылки с Flashscore (по одной на строку):",
+        text="Вставьте 3 ссылки с Flashscore (поддерживается любая раскладка):",
         bg="#282b30",
         fg="#dcddde",
         font=("Arial", 8),
@@ -52,6 +53,10 @@ class TeamBlockWidget(tk.LabelFrame):
         font=("Consolas", 8),
     )
     self.urls_text.pack(fill=tk.X, pady=3)
+
+    # Поддержка Ctrl+V на русской раскладке и меню правой кнопки мыши
+    self.urls_text.bind("<Control-Cyrillic_em>", self._paste_text)
+    self.urls_text.bind("<Button-3>", self._show_context_menu)
 
     btn_row = tk.Frame(self, bg="#282b30")
     btn_row.pack(fill=tk.X, pady=2)
@@ -93,6 +98,20 @@ class TeamBlockWidget(tk.LabelFrame):
     self.tree.column("date", width=110, anchor="center")
     self.tree.pack(fill=tk.X, pady=(4, 2))
 
+  def _paste_text(self, event=None):
+    try:
+      clip = self.clipboard_get()
+      self.urls_text.insert(tk.INSERT, clip)
+    except Exception:
+      pass
+    return "break"
+
+  def _show_context_menu(self, event):
+    menu = tk.Menu(self, tearoff=0)
+    menu.add_command(label="Вставить", command=self._paste_text)
+    menu.add_command(label="Очистить", command=self.clear_all)
+    menu.tk_popup(event.x_root, event.y_root)
+
   def clear_all(self):
     self.urls_text.delete("1.0", tk.END)
     self.team_name = ""
@@ -103,11 +122,12 @@ class TeamBlockWidget(tk.LabelFrame):
 
   def start_load(self):
     raw = self.urls_text.get("1.0", tk.END).strip()
-    links = [line.strip() for line in raw.splitlines() if line.strip()]
+    # Автоматически разделяем даже если ссылки склеились без переноса строки
+    links = re.findall(r"https?://[^\s]+", raw)
     if len(links) != 3:
       messagebox.showwarning(
           "Нужно 3 ссылки",
-          f"Вставьте ровно 3 ссылки с Flashscore (сейчас: {len(links)}).",
+          f"Вставьте ровно 3 ссылки на матчи с Flashscore (распознано: {len(links)}).",
       )
       return
 
@@ -119,26 +139,27 @@ class TeamBlockWidget(tk.LabelFrame):
     try:
       parsed, all_teams = [], []
       for link in links:
-        t1, t2, d_str = parse_flashscore_url(link)
-        parsed.append((t1, t2, d_str))
+        t1, t2 = parse_flashscore_url(link)
+        parsed.append((t1, t2))
         all_teams.extend([t1, t2])
 
-      main_team, freq = Counter(all_teams).most_common(1)[0]
+      counts = Counter(all_teams)
+      main_team, freq = counts.most_common(1)[0]
       if freq < 2:
         raise ValueError(
             "Не найдена общая команда, повторяющаяся в трех ссылках."
         )
 
       loaded = []
-      for idx, (t1, t2, d_str) in enumerate(parsed, 1):
+      for idx, (t1, t2) in enumerate(parsed, 1):
         opp = t2 if t1 == main_team else t1
         self.after(
             0,
-            lambda i=idx, m=main_team, d=d_str: self.status_callback(
-                f"Загружаем матч {i}/3: {m} ({d})..."
+            lambda i=idx, m=main_team, o=opp: self.status_callback(
+                f"Загружаем матч {i}/3: {m} vs {o}..."
             ),
         )
-        df = fetch_tracking_for_match(main_team, opp, d_str)
+        df, d_str = fetch_tracking_for_match(main_team, opp)
         sig = build_match_signature(df)
         loaded.append({
             "team": main_team,
