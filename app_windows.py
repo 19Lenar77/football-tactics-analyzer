@@ -314,7 +314,7 @@ class FootballTacticsApp:
     self.ax.set_title(title_txt, color="white", fontsize=9)
     self.canvas.draw()
 
-    def run_comparison(self):
+  def run_comparison(self):
     if len(self.main_block.matches_data) < 3:
       messagebox.showwarning(
           "Нет данных", "Загрузите 3 матча основной команды на вкладке 1!"
