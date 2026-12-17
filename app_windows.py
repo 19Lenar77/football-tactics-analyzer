@@ -425,7 +425,6 @@ class FootballTacticsApp:
         " top3_comparison_report.csv!",
     )
 
-
 if __name__ == "__main__":
   root = tk.Tk()
   app = FootballTacticsApp(root)
