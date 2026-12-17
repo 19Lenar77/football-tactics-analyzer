@@ -52,7 +52,7 @@ def parse_flashscore_url(url):
   """Извлекает названия команд напрямую из URL Flashscore (без риска блокировки страницы)."""
   url = url.strip()
   # Ищем сегменты вида /team-name-ID8chars/
-  slugs = re.findall(r"/([a-z0-9-]+)-[A-Za-z0-9]{8}(?:/|\?|$)", url)
+  slugs = re.findall(r"([a-z0-9-]+)-[A-Za-z0-9]{8}/", url)
   if len(slugs) >= 2:
     t1 = slugs[0].replace("-", " ").title()
     t2 = slugs[1].replace("-", " ").title()
@@ -62,8 +62,9 @@ def parse_flashscore_url(url):
 
 def fetch_tracking_for_match(target_team, opponent_team):
   """Находит последний сыгранный матч этих двух команд в Sofascore, берет его реальную дату и координаты."""
+  api_base = "https://api.sofascore.com/api/v1"
   q = f"{target_team} {opponent_team}"
-  search_url = f"https://sofascore.com{requests.utils.quote(q)}"
+  search_url = f"{api_base}/search/all?q={requests.utils.quote(q)}"
 
   data = safe_get_json(search_url)
   event_id = None
@@ -94,7 +95,7 @@ def fetch_tracking_for_match(target_team, opponent_team):
   if not event_id:
     raise RuntimeError(f"Сыгранный матч '{target_team} — {opponent_team}' не найден в базе координат.")
 
-  pos_url = f"https://sofascore.com{event_id}/average-positions"
+  pos_url = f"{api_base}/event/{event_id}/average-positions"
   pos_data = safe_get_json(pos_url)
   players_list = pos_data.get("home" if is_home else "away", [])
 
@@ -107,7 +108,7 @@ def fetch_tracking_for_match(target_team, opponent_team):
     pos_short = POS_MAP.get(raw_pos, "CM")
 
     try:
-      hm_url = f"https://sofascore.com{event_id}/player/{p_id}/heatmap"
+      hm_url = f"{api_base}/event/{event_id}/player/{p_id}/heatmap"
       hm_data = safe_get_json(hm_url)
       points = hm_data.get("heatmap", [])
     except Exception:
@@ -125,7 +126,7 @@ def fetch_tracking_for_match(target_team, opponent_team):
         rows.append([idx, pos_short, avg_x, avg_y, "avg", p_name])
 
   try:
-    shot_url = f"https://sofascore.com{event_id}/shotmap"
+    shot_url = f"{api_base}/event/{event_id}/shotmap"
     shot_data = safe_get_json(shot_url)
     for s in shot_data.get("shotmap", []):
       if s.get("isHome") == is_home:
