@@ -10,6 +10,7 @@ from zipfile import BadZipFile, ZipFile
 
 from flashscore_engine import (
     build_match_signature,
+    compute_series_stability,
     compute_similarity,
     parse_flashscore_url,
 )
@@ -39,6 +40,7 @@ class TeamBlockWidget(tk.LabelFrame):
         self.slot_id = slot_id
         self.team_name = ""
         self.matches_data = []
+        self.stability_score = 100.0
 
         tk.Label(
             self,
@@ -115,6 +117,21 @@ class TeamBlockWidget(tk.LabelFrame):
         menu.tk_popup(event.x_root, event.y_root)
         menu.grab_release()
 
+    def update_stability(self):
+        sigs = [
+            m["sig"] for m in self.matches_data if m.get("sig") is not None
+        ]
+        if len(sigs) >= 2:
+            self.stability_score = compute_series_stability(sigs)
+            if self.team_name:
+                self.lbl_detected.config(
+                    text=(
+                        f"Команда: {self.team_name} | "
+                        f"Стабильность (3 игры): {self.stability_score}%"
+                    ),
+                    fg="#3ba55c",
+                )
+
     def _render_matches(self):
         for item in self.tree.get_children():
             self.tree.delete(item)
@@ -130,11 +147,13 @@ class TeamBlockWidget(tk.LabelFrame):
                     else "Ожидает Colab",
                 ),
             )
+        self.update_stability()
 
     def clear_all(self):
         self.urls_text.delete("1.0", tk.END)
         self.team_name = ""
         self.matches_data = []
+        self.stability_score = 100.0
         self.lbl_detected.config(text="Команда: не определена", fg="#faa61a")
         self._render_matches()
 
@@ -318,8 +337,14 @@ class FootballTacticsApp:
         )
         split.pack(fill=tk.BOTH, expand=True)
         left_results = tk.Frame(split, bg="#282b30")
-        split.add(left_results, width=650)
-        columns = ("main_team", "main_date", "comp_team", "comp_date")
+        split.add(left_results, width=780)
+        columns = (
+            "main_team",
+            "main_date",
+            "comp_team",
+            "comp_date",
+            "stability",
+        )
         self.res_tree = ttk.Treeview(
             left_results, columns=columns, show="headings", height=16
         )
@@ -329,10 +354,12 @@ class FootballTacticsApp:
         self.res_tree.heading("main_date", text="Дата матча (Осн.)")
         self.res_tree.heading("comp_team", text="Команда сравнения")
         self.res_tree.heading("comp_date", text="Дата матча (Сравн.)")
-        self.res_tree.column("main_team", width=210, anchor="w")
-        self.res_tree.column("main_date", width=115, anchor="center")
-        self.res_tree.column("comp_team", width=190, anchor="w")
-        self.res_tree.column("comp_date", width=115, anchor="center")
+        self.res_tree.heading("stability", text="Стабильность (3 игры)")
+        self.res_tree.column("main_team", width=190, anchor="w")
+        self.res_tree.column("main_date", width=95, anchor="center")
+        self.res_tree.column("comp_team", width=170, anchor="w")
+        self.res_tree.column("comp_date", width=95, anchor="center")
+        self.res_tree.column("stability", width=130, anchor="center")
         self.res_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
         self.res_tree.bind("<<TreeviewSelect>>", self.on_row_select)
 
@@ -586,10 +613,15 @@ class FootballTacticsApp:
                 "Загрузите 3 матча основной команды из ZIP Colab.",
             )
             return
+
+        self.main_block.update_stability()
+        for blk in self.cand_blocks:
+            blk.update_stability()
+
         candidate_matches = [
-            match
-            for block in self.cand_blocks
-            for match in block.matches_data
+            (match, blk.stability_score)
+            for blk in self.cand_blocks
+            for match in blk.matches_data
             if match.get("sig") is not None
         ]
         if not candidate_matches:
@@ -616,22 +648,29 @@ class FootballTacticsApp:
                     main_match["date"],
                     "",
                     "",
+                    f"{self.main_block.stability_score}%",
                 ),
             )
             scored = sorted(
                 (
                     (
                         compute_similarity(
-                            main_match["sig"], candidate["sig"]
+                            main_match["sig"],
+                            candidate["sig"],
+                            self.main_block.stability_score,
+                            cand_stab,
                         ),
                         candidate,
+                        cand_stab,
                     )
-                    for candidate in candidate_matches
+                    for candidate, cand_stab in candidate_matches
                 ),
                 key=lambda pair: pair[0],
                 reverse=True,
             )
-            for rank, (percentage, candidate) in enumerate(scored[:3], 1):
+            for rank, (percentage, candidate, cand_stab) in enumerate(
+                scored[:3], 1
+            ):
                 row_id = self.res_tree.insert(
                     parent_id,
                     tk.END,
@@ -640,6 +679,7 @@ class FootballTacticsApp:
                         main_match["date"],
                         candidate["team"],
                         candidate["date"],
+                        f"{cand_stab}%",
                     ),
                 )
                 self.pair_lookup[row_id] = (
@@ -654,6 +694,7 @@ class FootballTacticsApp:
                     "Дата матча (Сравнение)": candidate["date"],
                     "Место в ТОП-3": rank,
                     "Соответствие (%)": percentage,
+                    "Стабильность (3 игры)": f"{cand_stab}%",
                 })
 
         self.btn_export.config(state=tk.NORMAL)
@@ -682,7 +723,7 @@ class FootballTacticsApp:
                 continue
             if filled:
                 self.ax.imshow(
-                    heat.T,
+                    np.ma.masked_where(heat.T <= 0, heat.T),
                     origin="lower",
                     extent=[
                         x_edges[0],
