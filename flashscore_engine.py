@@ -94,7 +94,6 @@ def build_match_signature(df):
   return {"heatmaps": heatmaps, "stats_vec": stats_vec}
 
 def _pairwise_base_score(sig1, sig2):
-  """Базовая схожесть двух матчей без учёта стабильности серии (для расчёта самой стабильности)."""
   positions = ["GK", "LB", "CB", "RB", "LM", "CM", "RM", "LW", "RW", "ST"]
   hm_scores = []
   for pos in positions:
@@ -109,7 +108,6 @@ def _pairwise_base_score(sig1, sig2):
   return hm_sim, stat_sim
 
 def compute_series_stability(sigs_list):
-  """Считает стабильность команды за серию до 3 матчей (насколько мало меняется её статистика от игры к игре)."""
   valid = [s for s in sigs_list if s is not None]
   if len(valid) < 2:
     return 100.0
@@ -120,11 +118,18 @@ def compute_series_stability(sigs_list):
       pair_scores.append(0.6 * hm_s + 0.4 * st_s)
   return round(float(np.mean(pair_scores)), 1)
 
-def compute_similarity(sig_base, sig_cand, stab_base=100.0, stab_cand=100.0):
-  """Итоговый рейтинг ТОП-3: 50% тепловые карты + 30% статистика + 20% схожесть динамики/стабильности за 3 игры."""
+def compute_similarity_details(sig_base, sig_cand, stab_base=100.0, stab_cand=100.0):
+  """Возвращает (итоговый %, % тепловых карт, % игровой статистики)."""
   hm_sim, stat_sim = _pairwise_base_score(sig_base, sig_cand)
   stab_diff = abs(float(stab_base) - float(stab_cand))
   stab_sim = max(0.0, 100.0 - stab_diff * 1.5)
 
   total = 0.50 * hm_sim + 0.30 * stat_sim + 0.20 * stab_sim
-  return min(max(round(total, 1), 0.0), 100.0)
+  return (
+      min(max(round(total, 1), 0.0), 100.0),
+      min(max(round(hm_sim, 1), 0.0), 100.0),
+      min(max(round(stat_sim, 1), 0.0), 100.0),
+  )
+
+def compute_similarity(sig_base, sig_cand, stab_base=100.0, stab_cand=100.0):
+  return compute_similarity_details(sig_base, sig_cand, stab_base, stab_cand)[0]
