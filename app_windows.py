@@ -12,6 +12,7 @@ from flashscore_engine import (
     build_match_signature,
     compute_series_stability,
     compute_similarity,
+    compute_similarity_details,
     parse_flashscore_url,
 )
 import matplotlib
@@ -343,6 +344,8 @@ class FootballTacticsApp:
             "main_date",
             "comp_team",
             "comp_date",
+            "hm_pct",
+            "stat_pct",
             "stability",
         )
         self.res_tree = ttk.Treeview(
@@ -354,12 +357,16 @@ class FootballTacticsApp:
         self.res_tree.heading("main_date", text="Дата матча (Осн.)")
         self.res_tree.heading("comp_team", text="Команда сравнения")
         self.res_tree.heading("comp_date", text="Дата матча (Сравн.)")
+        self.res_tree.heading("hm_pct", text="Карты (%)")
+        self.res_tree.heading("stat_pct", text="Статистика (%)")
         self.res_tree.heading("stability", text="Стабильность (3 игры)")
-        self.res_tree.column("main_team", width=190, anchor="w")
-        self.res_tree.column("main_date", width=95, anchor="center")
-        self.res_tree.column("comp_team", width=170, anchor="w")
-        self.res_tree.column("comp_date", width=95, anchor="center")
-        self.res_tree.column("stability", width=130, anchor="center")
+        self.res_tree.column("main_team", width=170, anchor="w")
+        self.res_tree.column("main_date", width=85, anchor="center")
+        self.res_tree.column("comp_team", width=145, anchor="w")
+        self.res_tree.column("comp_date", width=85, anchor="center")
+        self.res_tree.column("hm_pct", width=75, anchor="center")
+        self.res_tree.column("stat_pct", width=85, anchor="center")
+        self.res_tree.column("stability", width=115, anchor="center")
         self.res_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
         self.res_tree.bind("<<TreeviewSelect>>", self.on_row_select)
 
@@ -648,13 +655,15 @@ class FootballTacticsApp:
                     main_match["date"],
                     "",
                     "",
+                    "",
+                    "",
                     f"{self.main_block.stability_score}%",
                 ),
             )
             scored = sorted(
                 (
                     (
-                        compute_similarity(
+                        *compute_similarity_details(
                             main_match["sig"],
                             candidate["sig"],
                             self.main_block.stability_score,
@@ -668,24 +677,30 @@ class FootballTacticsApp:
                 key=lambda pair: pair[0],
                 reverse=True,
             )
-            for rank, (percentage, candidate, cand_stab) in enumerate(
-                scored[:3], 1
-            ):
+            for rank, (
+                total_pct,
+                hm_pct,
+                stat_pct,
+                candidate,
+                cand_stab,
+            ) in enumerate(scored[:3], 1):
                 row_id = self.res_tree.insert(
                     parent_id,
                     tk.END,
                     values=(
-                        f"↳ #{rank}: {percentage}%",
+                        f"↳ #{rank}: {total_pct}%",
                         main_match["date"],
                         candidate["team"],
                         candidate["date"],
+                        f"{hm_pct}%",
+                        f"{stat_pct}%",
                         f"{cand_stab}%",
                     ),
                 )
                 self.pair_lookup[row_id] = (
                     main_match,
                     candidate,
-                    percentage,
+                    total_pct,
                 )
                 self.export_rows.append({
                     "Основная команда": main_match["team"],
@@ -693,7 +708,9 @@ class FootballTacticsApp:
                     "Команда сравнения": candidate["team"],
                     "Дата матча (Сравнение)": candidate["date"],
                     "Место в ТОП-3": rank,
-                    "Соответствие (%)": percentage,
+                    "Соответствие (%)": total_pct,
+                    "Карты (%)": hm_pct,
+                    "Статистика (%)": stat_pct,
                     "Стабильность (3 игры)": f"{cand_stab}%",
                 })
 
@@ -716,7 +733,7 @@ class FootballTacticsApp:
             heat, x_edges, y_edges = np.histogram2d(
                 df["field_x"],
                 df["field_y"],
-                bins=[52, 34],
+                bins=[24, 16],
                 range=[[0, 105], [0, 68]],
             )
             if not np.any(heat):
@@ -734,6 +751,7 @@ class FootballTacticsApp:
                     cmap=cmap,
                     alpha=0.55,
                     aspect="auto",
+                    interpolation="bilinear",
                 )
             elif np.count_nonzero(heat) > 1 and heat.max() > heat.min():
                 x_centers = (x_edges[:-1] + x_edges[1:]) / 2
