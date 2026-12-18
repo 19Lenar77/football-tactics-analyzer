@@ -1,101 +1,130 @@
 from datetime import datetime
 import os
 import re
-
 import certifi
 import numpy as np
 import pandas as pd
 import requests
 
 os.environ["SSL_CERT_FILE"] = certifi.where()
+os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
 
+try:
+  from curl_cffi import requests as cffi_requests
+  HAS_CFFI = True
+except ImportError:
+  HAS_CFFI = False
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+def safe_get_text(url):
+  if HAS_CFFI:
+    r = cffi_requests.get(url, headers=HEADERS, impersonate="chrome124", timeout=10)
+    r.raise_for_status()
+    return r.text
+  r = requests.get(url, headers=HEADERS, timeout=10)
+  r.raise_for_status()
+  return r.text
 
 def parse_flashscore_url(url):
-  """Return both team names and the match date parsed from a Flashscore page."""
+  """Извлекает названия команд из URL Flashscore и дату со страницы."""
   url = url.strip()
   slugs = re.findall(r"([a-z0-9-]+)-[A-Za-z0-9]{8}/", url)
   if len(slugs) < 2:
     raise ValueError(f"Не удалось распознать названия команд из ссылки:\n{url}")
 
-  teams = [slug.replace("-", " ").title() for slug in slugs[:2]]
-  match_date = datetime.now().strftime("%d.%m.%Y")
-  try:
-    response = requests.get(url, timeout=15, verify=certifi.where())
-    response.raise_for_status()
-    page = response.text
+  t1 = slugs[0].replace("-", " ").title()
+  t2 = slugs[1].replace("-", " ").title()
 
-    timestamp = re.search(r'"startTimestamp"\s*:\s*(\d{10})', page)
-    if timestamp:
-      match_date = datetime.fromtimestamp(int(timestamp.group(1))).strftime(
-          "%d.%m.%Y"
-      )
+  date_str = None
+  try:
+    html = safe_get_text(url)
+    m_iso = re.search(r'"startDate"\s*:\s*"(\d{4}-\d{2}-\d{2})', html)
+    if m_iso:
+      date_str = datetime.strptime(m_iso.group(1), "%Y-%m-%d").strftime("%d.%m.%Y")
     else:
-      date_match = re.search(
-          r'(?<!\d)(\d{4}-\d{2}-\d{2}|\d{2}[./]\d{2}[./]\d{4})(?!\d)',
-          page,
-      )
-      if date_match:
-        raw_date = date_match.group(1)
-        for date_format in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"):
-          try:
-            match_date = datetime.strptime(raw_date, date_format).strftime(
-                "%d.%m.%Y"
-            )
-            break
-          except ValueError:
-            continue
-  except requests.RequestException:
+      m_ts = re.search(r'"startTimestamp"\s*:\s*(\d{10})', html)
+      if m_ts:
+        date_str = datetime.fromtimestamp(int(m_ts.group(1))).strftime("%d.%m.%Y")
+      else:
+        m_d = re.search(r"\b(\d{2}\.\d{2}\.\d{4})\b", html)
+        if m_d:
+          date_str = m_d.group(1)
+  except Exception:
     pass
 
-  return teams[0], teams[1], match_date
+  if not date_str:
+    date_str = datetime.now().strftime("%d.%m.%Y")
 
+  return t1, t2, date_str
 
 def build_match_signature(df):
+  """Строит матрицу тепловых карт 6x4 по 10 позициям и вектор игровой статистики."""
   positions = ["GK", "LB", "CB", "RB", "LM", "CM", "RM", "LW", "RW", "ST"]
+  p_df = df[df["object_type"] == "player"] if "object_type" in df.columns else df
+
   heatmaps = {}
   for pos in positions:
-    sub = df[df["position"] == pos]
+    sub = p_df[p_df["position"] == pos] if "position" in p_df.columns else p_df
     if len(sub) > 0:
-      heatmap, _, _ = np.histogram2d(
-          sub["field_x"],
-          sub["field_y"],
-          bins=[6, 4],
-          range=[[0, 105], [0, 68]],
-      )
-      norm = np.linalg.norm(heatmap)
-      heatmaps[pos] = heatmap / norm if norm > 0 else heatmap
+      h, _, _ = np.histogram2d(sub["field_x"], sub["field_y"], bins=[6, 4], range=[[0, 105], [0, 68]])
+      norm = np.linalg.norm(h)
+      heatmaps[pos] = h / norm if norm > 0 else h
     else:
       heatmaps[pos] = np.zeros((6, 4))
 
-  avg_x = float(df["field_x"].mean()) if len(df) else 52.5
-  left_pct = float((df["field_y"] < 22.6).mean()) * 100 if len(df) else 33.3
-  right_pct = float((df["field_y"] > 45.3).mean()) * 100 if len(df) else 33.3
-  shots = int((df["event"] == "shot").sum()) if "event" in df else 0
+  avg_x = float(p_df["field_x"].mean()) if len(p_df) else 52.5
+  left_pct = float((p_df["field_y"] < 22.6).mean()) * 100 if len(p_df) else 33.3
+  right_pct = float((p_df["field_y"] > 45.3).mean()) * 100 if len(p_df) else 33.3
+  shots_cnt = int(df["event"].astype(str).str.contains("shot|kick", case=False).sum()) if "event" in df.columns else 0
+  poss = float(df["possession"].iloc[0]) if "possession" in df.columns and len(df) else 50.0
+  passes = float(df["passes"].iloc[0]) if "passes" in df.columns and len(df) else 350.0
+
   stats_vec = np.array([
       avg_x / 105.0,
       left_pct / 100.0,
       right_pct / 100.0,
-      min(shots / 25.0, 1.0),
+      min(shots_cnt / 25.0, 1.0),
+      poss / 100.0,
+      min(passes / 700.0, 1.0),
   ])
   return {"heatmaps": heatmaps, "stats_vec": stats_vec}
 
-
-def compute_similarity(sig_base, sig_cand):
+def _pairwise_base_score(sig1, sig2):
+  """Базовая схожесть двух матчей без учёта стабильности серии (для расчёта самой стабильности)."""
   positions = ["GK", "LB", "CB", "RB", "LM", "CM", "RM", "LW", "RW", "ST"]
   hm_scores = []
   for pos in positions:
-    hm_base = sig_base["heatmaps"][pos]
-    hm_cand = sig_cand["heatmaps"][pos]
-    if np.any(hm_base) and np.any(hm_cand):
-      hm_scores.append(float(np.sum(hm_base * hm_cand)))
-  hm_sim = np.mean(hm_scores) * 100 if hm_scores else 0.0
+    m1, m2 = sig1["heatmaps"][pos], sig2["heatmaps"][pos]
+    if np.any(m1) and np.any(m2):
+      hm_scores.append(float(np.sum(m1 * m2)))
+  hm_sim = (np.mean(hm_scores) * 100) if hm_scores else 0.0
 
-  stats_base = sig_base["stats_vec"]
-  stats_cand = sig_cand["stats_vec"]
-  norm_base, norm_cand = np.linalg.norm(stats_base), np.linalg.norm(stats_cand)
-  stat_sim = (
-      float(np.dot(stats_base, stats_cand) / (norm_base * norm_cand)) * 100
-      if norm_base > 0 and norm_cand > 0
-      else 0.0
-  )
-  return min(max(round(0.6 * hm_sim + 0.4 * stat_sim, 1), 0.0), 100.0)
+  v1, v2 = sig1["stats_vec"], sig2["stats_vec"]
+  n1, n2 = np.linalg.norm(v1), np.linalg.norm(v2)
+  stat_sim = (float(np.dot(v1, v2) / (n1 * n2)) * 100) if (n1 > 0 and n2 > 0) else 0.0
+  return hm_sim, stat_sim
+
+def compute_series_stability(sigs_list):
+  """Считает стабильность команды за серию до 3 матчей (насколько мало меняется её статистика от игры к игре)."""
+  valid = [s for s in sigs_list if s is not None]
+  if len(valid) < 2:
+    return 100.0
+  pair_scores = []
+  for i in range(len(valid)):
+    for j in range(i + 1, len(valid)):
+      hm_s, st_s = _pairwise_base_score(valid[i], valid[j])
+      pair_scores.append(0.6 * hm_s + 0.4 * st_s)
+  return round(float(np.mean(pair_scores)), 1)
+
+def compute_similarity(sig_base, sig_cand, stab_base=100.0, stab_cand=100.0):
+  """Итоговый рейтинг ТОП-3: 50% тепловые карты + 30% статистика + 20% схожесть динамики/стабильности за 3 игры."""
+  hm_sim, stat_sim = _pairwise_base_score(sig_base, sig_cand)
+  stab_diff = abs(float(stab_base) - float(stab_cand))
+  stab_sim = max(0.0, 100.0 - stab_diff * 1.5)
+
+  total = 0.50 * hm_sim + 0.30 * stat_sim + 0.20 * stab_sim
+  return min(max(round(total, 1), 0.0), 100.0)
