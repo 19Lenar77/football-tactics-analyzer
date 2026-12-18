@@ -94,17 +94,23 @@ def build_match_signature(df):
   return {"heatmaps": heatmaps, "stats_vec": stats_vec}
 
 def _pairwise_base_score(sig1, sig2):
+  """Контрастная оценка схожести (без завышения косинусного сходства)."""
   positions = ["GK", "LB", "CB", "RB", "LM", "CM", "RM", "LW", "RW", "ST"]
   hm_scores = []
   for pos in positions:
     m1, m2 = sig1["heatmaps"][pos], sig2["heatmaps"][pos]
-    if np.any(m1) and np.any(m2):
-      hm_scores.append(float(np.sum(m1 * m2)))
-  hm_sim = (np.mean(hm_scores) * 100) if hm_scores else 0.0
+    s1, s2 = float(np.sum(m1)), float(np.sum(m2))
+    if s1 > 0 and s2 > 0:
+      p1, p2 = m1 / s1, m2 / s2
+      overlap = float(np.sum(np.minimum(p1, p2)))
+      hm_scores.append((overlap ** 1.35) * 100.0)
+  hm_sim = float(np.mean(hm_scores)) if hm_scores else 0.0
 
   v1, v2 = sig1["stats_vec"], sig2["stats_vec"]
-  n1, n2 = np.linalg.norm(v1), np.linalg.norm(v2)
-  stat_sim = (float(np.dot(v1, v2) / (n1 * n2)) * 100) if (n1 > 0 and n2 > 0) else 0.0
+  weights = np.array([0.25, 0.15, 0.15, 0.20, 0.15, 0.10])
+  abs_diff = np.abs(v1 - v2)
+  weighted_err = float(np.sum(weights * np.minimum(abs_diff * 2.2, 1.0)))
+  stat_sim = max(0.0, (1.0 - weighted_err) * 100.0)
   return hm_sim, stat_sim
 
 def compute_series_stability(sigs_list):
@@ -122,7 +128,7 @@ def compute_similarity_details(sig_base, sig_cand, stab_base=100.0, stab_cand=10
   """Возвращает (итоговый %, % тепловых карт, % игровой статистики)."""
   hm_sim, stat_sim = _pairwise_base_score(sig_base, sig_cand)
   stab_diff = abs(float(stab_base) - float(stab_cand))
-  stab_sim = max(0.0, 100.0 - stab_diff * 1.5)
+  stab_sim = max(0.0, 100.0 - stab_diff * 1.8)
 
   total = 0.50 * hm_sim + 0.30 * stat_sim + 0.20 * stab_sim
   return (
