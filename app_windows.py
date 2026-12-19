@@ -373,6 +373,21 @@ class FootballTacticsApp:
         self.res_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
         self.res_tree.bind("<<TreeviewSelect>>", self.on_row_select)
 
+        memo_text = (
+            "СПРАВКА: Линия < 48 м — игра от обороны (низкий блок, контратаки, «автобус»)\n"
+            "СПРАВКА: Линия 48–54 м — сбалансированная, позиционная игра в середине поля\n"
+            "СПРАВКА: Линия > 55 м — высокая линия обороны и активный прессинг на чужой половине"
+        )
+        self.memo_label = tk.Label(
+            left_results,
+            text=memo_text,
+            justify=tk.LEFT,
+            bg="#282b30",
+            fg="#b9bbbe",
+            font=("Arial", 8),
+        )
+        self.memo_label.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(0, 4))
+
         right_results = tk.Frame(split, bg="#1e2124")
         split.add(right_results)
         self.fig, self.ax = plt.subplots(
@@ -781,6 +796,34 @@ class FootballTacticsApp:
         # из 3 матчей. Для каждого кандидата (сгруппированного по имени
         # команды) берётся лучший итоговый балл в каждом из 3 матчей
         # основной команды, затем эти 3 балла усредняются.
+        main_stats_raws = [
+            (match.get("sig") or {}).get("raw_info", {}) or {}
+            for match in self.main_block.matches_data[:3]
+            if match.get("sig") is not None
+        ]
+        if main_stats_raws:
+            m_poss = (
+                sum(r.get("poss", 0) or 0 for r in main_stats_raws)
+                / len(main_stats_raws)
+            )
+            m_shots = (
+                sum(r.get("shots", 0) or 0 for r in main_stats_raws)
+                / len(main_stats_raws)
+            )
+            m_line = (
+                sum(r.get("avg_x", 0) or 0 for r in main_stats_raws)
+                / len(main_stats_raws)
+            )
+        else:
+            m_poss = 0.0
+            m_shots = 0.0
+            m_line = 0.0
+        main_summary_text = (
+            f"Осн: Вл:{m_poss:.0f}%|"
+            f"Уд:{m_shots:.0f}|"
+            f"Л:{m_line:.1f}м"
+        )
+
         parent_sum = self.res_tree.insert(
             "",
             tk.END,
@@ -789,12 +832,28 @@ class FootballTacticsApp:
                 "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
                 "Все 3 матча",
                 "— Среднее по серии —",
-                "",
+                main_summary_text,
                 "",
                 "",
                 f"{self.main_block.stability_score}%",
             ),
         )
+        self.export_rows.append({
+            "Основная команда": "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
+            "Дата матча (Основная)": "Все 3 матча",
+            "Стабильность матча (Основная)": (
+                f"{self.main_block.stability_score}%"
+            ),
+            "Тренд (Основная)": "",
+            "Команда сравнения": "— Среднее по серии —",
+            "Дата матча (Сравнение)": main_summary_text,
+            "Стабильность матча (Сравнение)": "",
+            "Тренд (Сравнение)": "",
+            "Место в ТОП-3": "—",
+            "Соответствие (%)": "",
+            "Карты (%)": "",
+            "Статистика (%)": "",
+        })
 
         # Группировка кандидатов по имени команды.
         candidate_groups = {}
@@ -821,10 +880,13 @@ class FootballTacticsApp:
             best_totals = []
             best_hms = []
             best_stats = []
+            best_match_for_candidate = None
+            best_total_for_candidate = -1.0
             for main_match in self.main_block.matches_data[:3]:
                 best_total = None
                 best_hm = 0.0
                 best_stat = 0.0
+                best_cand_match_for_main = None
                 for cand_match in cand_matches:
                     total_pct, hm_pct, stat_pct = compute_similarity_details(
                         main_match["sig"],
@@ -838,28 +900,78 @@ class FootballTacticsApp:
                         best_total = total_pct
                         best_hm = hm_pct
                         best_stat = stat_pct
+                        best_cand_match_for_main = cand_match
                 if best_total is not None:
                     best_totals.append(best_total)
                     best_hms.append(best_hm)
                     best_stats.append(best_stat)
+                    if best_total > best_total_for_candidate:
+                        best_total_for_candidate = best_total
+                        best_match_for_candidate = best_cand_match_for_main
             if not best_totals:
                 continue
             n = len(best_totals)
             avg_total = sum(best_totals) / n
             avg_hm = sum(best_hms) / n
             avg_stat = sum(best_stats) / n
+
+            cand_stats_raws = [
+                (match.get("sig") or {}).get("raw_info", {}) or {}
+                for match in cand_matches
+                if match.get("sig") is not None
+            ]
+            if cand_stats_raws:
+                avg_poss = (
+                    sum(r.get("poss", 0) or 0 for r in cand_stats_raws)
+                    / len(cand_stats_raws)
+                )
+                avg_shots = (
+                    sum(r.get("shots", 0) or 0 for r in cand_stats_raws)
+                    / len(cand_stats_raws)
+                )
+                avg_line = (
+                    sum(r.get("avg_x", 0) or 0 for r in cand_stats_raws)
+                    / len(cand_stats_raws)
+                )
+            else:
+                avg_poss = 0.0
+                avg_shots = 0.0
+                avg_line = 0.0
+
             summary_list.append({
                 "name": cand_name,
                 "avg_total": avg_total,
                 "avg_hm": avg_hm,
                 "avg_stat": avg_stat,
                 "stability": group["stability"],
+                "avg_poss": avg_poss,
+                "avg_shots": avg_shots,
+                "avg_line": avg_line,
+                "best_match": best_match_for_candidate,
             })
 
         summary_list.sort(key=lambda x: x["avg_total"], reverse=True)
 
+        # Взаимная стабильность лучших матчей ТОП-3 кандидатов.
+        top3_for_cross = summary_list[:3]
+        cross_sigs = [
+            item["best_match"]["sig"]
+            for item in top3_for_cross
+            if item.get("best_match")
+            and item["best_match"].get("sig") is not None
+        ]
+        if len(cross_sigs) >= 3:
+            cross_stab = compute_series_stability(cross_sigs[:3])
+        else:
+            cross_stab = 0.0
+
         for rank, cand in enumerate(summary_list, 1):
             cand_series_stab = cand["stability"]
+            cand_stats_text = (
+                f"Вл:{cand['avg_poss']:.0f}%|"
+                f"Уд:{cand['avg_shots']:.0f}|"
+                f"Л:{cand['avg_line']:.1f}м"
+            )
             self.res_tree.insert(
                 parent_sum,
                 tk.END,
@@ -867,7 +979,7 @@ class FootballTacticsApp:
                     f"   ↳ #{rank}: Сводный {cand['avg_total']:.1f}%",
                     "3 матча",
                     cand["name"],
-                    "Среднее",
+                    cand_stats_text,
                     f"{cand['avg_hm']:.1f}%",
                     f"{cand['avg_stat']:.1f}%",
                     f"{cand_series_stab:.1f}%",
@@ -881,7 +993,7 @@ class FootballTacticsApp:
                 ),
                 "Тренд (Основная)": "",
                 "Команда сравнения": cand["name"],
-                "Дата матча (Сравнение)": "Среднее",
+                "Дата матча (Сравнение)": cand_stats_text,
                 "Стабильность матча (Сравнение)": (
                     f"{cand_series_stab:.1f}%"
                 ),
@@ -890,6 +1002,56 @@ class FootballTacticsApp:
                 "Соответствие (%)": round(cand["avg_total"], 1),
                 "Карты (%)": round(cand["avg_hm"], 1),
                 "Статистика (%)": round(cand["avg_stat"], 1),
+            })
+
+        # Информационная строка проверки взаимной схожести ТОП-3.
+        self.res_tree.insert(
+            parent_sum,
+            tk.END,
+            values=(
+                "   ⚡ Взаимная схожесть ТОП-3",
+                "Проверка",
+                "Согласованность лидеров",
+                "между собой",
+                "",
+                "",
+                f"{cross_stab:.1f}%",
+            ),
+        )
+        self.export_rows.append({
+            "Основная команда": "   ⚡ Взаимная схожесть ТОП-3",
+            "Дата матча (Основная)": "Проверка",
+            "Стабильность матча (Основная)": "",
+            "Тренд (Основная)": "",
+            "Команда сравнения": "Согласованность лидеров",
+            "Дата матча (Сравнение)": "между собой",
+            "Стабильность матча (Сравнение)": f"{cross_stab:.1f}%",
+            "Тренд (Сравнение)": "",
+            "Место в ТОП-3": "—",
+            "Соответствие (%)": "",
+            "Карты (%)": "",
+            "Статистика (%)": "",
+        })
+
+        # Справочные строки по высоте линии обороны.
+        for memo_text in (
+            "СПРАВКА: Линия < 48 м — игра от обороны (низкий блок, контратаки, «автобус»)",
+            "СПРАВКА: Линия 48–54 м — сбалансированная, позиционная игра в середине поля",
+            "СПРАВКА: Линия > 55 м — высокая линия обороны и активный прессинг на чужой половине",
+        ):
+            self.export_rows.append({
+                "Основная команда": memo_text,
+                "Дата матча (Основная)": "",
+                "Стабильность матча (Основная)": "",
+                "Тренд (Основная)": "",
+                "Команда сравнения": "",
+                "Дата матча (Сравнение)": "",
+                "Стабильность матча (Сравнение)": "",
+                "Тренд (Сравнение)": "",
+                "Место в ТОП-3": "",
+                "Соответствие (%)": "",
+                "Карты (%)": "",
+                "Статистика (%)": "",
             })
 
         self.btn_export.config(state=tk.NORMAL)
