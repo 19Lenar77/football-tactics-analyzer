@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from zipfile import BadZipFile, ZipFile
 
 from flashscore_engine import (
+    analyze_series_dynamics,
     build_match_signature,
     compute_series_stability,
     compute_similarity,
@@ -119,11 +120,13 @@ class TeamBlockWidget(tk.LabelFrame):
         menu.grab_release()
 
     def update_stability(self):
-        sigs = [
-            m["sig"] for m in self.matches_data if m.get("sig") is not None
-        ]
-        if len(sigs) >= 2:
-            self.stability_score = compute_series_stability(sigs)
+        sigs_count = sum(
+            1 for m in self.matches_data if m.get("sig") is not None
+        )
+        if sigs_count >= 2:
+            self.stability_score = analyze_series_dynamics(
+                self.matches_data
+            )
             if self.team_name:
                 self.lbl_detected.config(
                     text=(
@@ -626,7 +629,7 @@ class FootballTacticsApp:
             blk.update_stability()
 
         candidate_matches = [
-            (match, blk.stability_score)
+            match
             for blk in self.cand_blocks
             for match in blk.matches_data
             if match.get("sig") is not None
@@ -646,6 +649,26 @@ class FootballTacticsApp:
         for match_index, main_match in enumerate(
             self.main_block.matches_data[:3], 1
         ):
+            raw_info = (main_match.get("sig") or {}).get(
+                "raw_info", {}
+            ) or {}
+            poss = raw_info.get("poss") or 0
+            shots = raw_info.get("shots") or 0
+            avg_x = raw_info.get("avg_x") or 0
+            team_summary = (
+                f"Влад:{poss:.0f}% | Уд:{shots} | Линия:{avg_x}м"
+            )
+
+            main_stability_display = (
+                f"{main_match.get('match_stability', 100.0)}% "
+                f"({main_match.get('trend_delta', 0.0):+.1f}%)"
+            )
+            comp_date_display = ""
+            if main_match.get("rest_days") is not None:
+                comp_date_display = (
+                    f"отдых {main_match['rest_days']}д"
+                )
+
             parent_id = self.res_tree.insert(
                 "",
                 tk.END,
@@ -653,11 +676,11 @@ class FootballTacticsApp:
                 values=(
                     f"{main_match['team']} (Матч {match_index})",
                     main_match["date"],
+                    team_summary,
+                    comp_date_display,
                     "",
                     "",
-                    "",
-                    "",
-                    f"{self.main_block.stability_score}%",
+                    main_stability_display,
                 ),
             )
             scored = sorted(
@@ -666,13 +689,14 @@ class FootballTacticsApp:
                         *compute_similarity_details(
                             main_match["sig"],
                             candidate["sig"],
-                            self.main_block.stability_score,
-                            cand_stab,
+                            main_match.get("match_stability", 100.0),
+                            candidate.get("match_stability", 100.0),
+                            main_match.get("trend_delta", 0.0),
+                            candidate.get("trend_delta", 0.0),
                         ),
                         candidate,
-                        cand_stab,
                     )
-                    for candidate, cand_stab in candidate_matches
+                    for candidate in candidate_matches
                 ),
                 key=lambda pair: pair[0],
                 reverse=True,
@@ -682,8 +706,11 @@ class FootballTacticsApp:
                 hm_pct,
                 stat_pct,
                 candidate,
-                cand_stab,
             ) in enumerate(scored[:3], 1):
+                cand_stability_display = (
+                    f"{candidate.get('match_stability', 100.0)}% "
+                    f"({candidate.get('trend_delta', 0.0):+.1f}%)"
+                )
                 row_id = self.res_tree.insert(
                     parent_id,
                     tk.END,
@@ -694,7 +721,7 @@ class FootballTacticsApp:
                         candidate["date"],
                         f"{hm_pct}%",
                         f"{stat_pct}%",
-                        f"{cand_stab}%",
+                        cand_stability_display,
                     ),
                 )
                 self.pair_lookup[row_id] = (
@@ -705,13 +732,24 @@ class FootballTacticsApp:
                 self.export_rows.append({
                     "Основная команда": main_match["team"],
                     "Дата матча (Основная)": main_match["date"],
+                    "Стабильность матча (Основная)": (
+                        f"{main_match.get('match_stability', 100.0)}%"
+                    ),
+                    "Тренд (Основная)": (
+                        f"{main_match.get('trend_delta', 0.0):+.1f}%"
+                    ),
                     "Команда сравнения": candidate["team"],
                     "Дата матча (Сравнение)": candidate["date"],
+                    "Стабильность матча (Сравнение)": (
+                        f"{candidate.get('match_stability', 100.0)}%"
+                    ),
+                    "Тренд (Сравнение)": (
+                        f"{candidate.get('trend_delta', 0.0):+.1f}%"
+                    ),
                     "Место в ТОП-3": rank,
                     "Соответствие (%)": total_pct,
                     "Карты (%)": hm_pct,
                     "Статистика (%)": stat_pct,
-                    "Стабильность (3 игры)": f"{cand_stab}%",
                 })
 
         self.btn_export.config(state=tk.NORMAL)
