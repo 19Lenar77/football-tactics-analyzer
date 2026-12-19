@@ -777,9 +777,125 @@ class FootballTacticsApp:
                     "Статистика (%)": stat_pct,
                 })
 
+        # Четвёртый раскрытый раздел: итоговый сводный рейтинг по серии
+        # из 3 матчей. Для каждого кандидата (сгруппированного по имени
+        # команды) берётся лучший итоговый балл в каждом из 3 матчей
+        # основной команды, затем эти 3 балла усредняются.
+        parent_sum = self.res_tree.insert(
+            "",
+            tk.END,
+            open=True,
+            values=(
+                "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
+                "Все 3 матча",
+                "— Среднее по серии —",
+                "",
+                "",
+                "",
+                f"{self.main_block.stability_score}%",
+            ),
+        )
+
+        # Группировка кандидатов по имени команды.
+        candidate_groups = {}
+        for blk in self.cand_blocks:
+            cand_name = blk.team_name
+            if not cand_name:
+                continue
+            cand_matches = [
+                m for m in blk.matches_data if m.get("sig") is not None
+            ]
+            if not cand_matches:
+                continue
+            if cand_name not in candidate_groups:
+                candidate_groups[cand_name] = {
+                    "matches": list(cand_matches),
+                    "stability": blk.stability_score,
+                }
+            else:
+                candidate_groups[cand_name]["matches"].extend(cand_matches)
+
+        summary_list = []
+        for cand_name, group in candidate_groups.items():
+            cand_matches = group["matches"]
+            best_totals = []
+            best_hms = []
+            best_stats = []
+            for main_match in self.main_block.matches_data[:3]:
+                best_total = None
+                best_hm = 0.0
+                best_stat = 0.0
+                for cand_match in cand_matches:
+                    total_pct, hm_pct, stat_pct = compute_similarity_details(
+                        main_match["sig"],
+                        cand_match["sig"],
+                        main_match.get("match_stability", 100.0),
+                        cand_match.get("match_stability", 100.0),
+                        main_match.get("trend_delta", 0.0),
+                        cand_match.get("trend_delta", 0.0),
+                    )
+                    if best_total is None or total_pct > best_total:
+                        best_total = total_pct
+                        best_hm = hm_pct
+                        best_stat = stat_pct
+                if best_total is not None:
+                    best_totals.append(best_total)
+                    best_hms.append(best_hm)
+                    best_stats.append(best_stat)
+            if not best_totals:
+                continue
+            n = len(best_totals)
+            avg_total = sum(best_totals) / n
+            avg_hm = sum(best_hms) / n
+            avg_stat = sum(best_stats) / n
+            summary_list.append({
+                "name": cand_name,
+                "avg_total": avg_total,
+                "avg_hm": avg_hm,
+                "avg_stat": avg_stat,
+                "stability": group["stability"],
+            })
+
+        summary_list.sort(key=lambda x: x["avg_total"], reverse=True)
+
+        for rank, cand in enumerate(summary_list, 1):
+            cand_series_stab = cand["stability"]
+            self.res_tree.insert(
+                parent_sum,
+                tk.END,
+                values=(
+                    f"   ↳ #{rank}: Сводный {cand['avg_total']:.1f}%",
+                    "3 матча",
+                    cand["name"],
+                    "Среднее",
+                    f"{cand['avg_hm']:.1f}%",
+                    f"{cand['avg_stat']:.1f}%",
+                    f"{cand_series_stab:.1f}%",
+                ),
+            )
+            self.export_rows.append({
+                "Основная команда": "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
+                "Дата матча (Основная)": "Все 3 матча",
+                "Стабильность матча (Основная)": (
+                    f"{self.main_block.stability_score}%"
+                ),
+                "Тренд (Основная)": "",
+                "Команда сравнения": cand["name"],
+                "Дата матча (Сравнение)": "Среднее",
+                "Стабильность матча (Сравнение)": (
+                    f"{cand_series_stab:.1f}%"
+                ),
+                "Тренд (Сравнение)": "",
+                "Место в ТОП-3": rank,
+                "Соответствие (%)": round(cand["avg_total"], 1),
+                "Карты (%)": round(cand["avg_hm"], 1),
+                "Статистика (%)": round(cand["avg_stat"], 1),
+            })
+
         self.btn_export.config(state=tk.NORMAL)
         self.status_var.set(
-            "Сравнение завершено. Выведены ТОП-3 для каждого матча."
+            "Сравнение завершено. Выведены ТОП-3 для каждого матча "
+            "и итоговый сводный рейтинг."
         )
 
     def _draw_match_overlay(self, main_match, candidate, percentage):
@@ -872,9 +988,9 @@ class FootballTacticsApp:
         if not xlsx_path:
             return
 
-        report = pd.DataFrame(self.export_rows)
+        df_out = pd.DataFrame(self.export_rows)
         try:
-            report.to_excel(xlsx_path, index=False)
+            df_out.to_excel(xlsx_path, index=False)
         except ImportError as error:
             messagebox.showerror(
                 "Не удалось сохранить Excel",
@@ -890,7 +1006,7 @@ class FootballTacticsApp:
         )
 
         # Excel 2003: родная кодировка русского Windows (cp1251).
-        report.to_csv(
+        df_out.to_csv(
             csv_path,
             index=False,
             sep=";",
