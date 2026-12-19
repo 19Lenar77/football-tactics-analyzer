@@ -91,10 +91,16 @@ def build_match_signature(df):
       poss / 100.0,
       min(passes / 700.0, 1.0),
   ])
-  return {"heatmaps": heatmaps, "stats_vec": stats_vec}
+  raw_info = {
+      "poss": round(poss, 0),
+      "shots": shots_cnt,
+      "passes": round(passes, 0),
+      "avg_x": round(avg_x, 1),
+  }
+  return {"heatmaps": heatmaps, "stats_vec": stats_vec, "raw_info": raw_info}
 
 def _pairwise_base_score(sig1, sig2):
-  """Контрастная оценка схожести (без завышения косинусного сходства)."""
+  """Контрастная оценка схожести двух матчей по картам и статистике."""
   positions = ["GK", "LB", "CB", "RB", "LM", "CM", "RM", "LW", "RW", "ST"]
   hm_scores = []
   for pos in positions:
@@ -113,24 +119,71 @@ def _pairwise_base_score(sig1, sig2):
   stat_sim = max(0.0, (1.0 - weighted_err) * 100.0)
   return hm_sim, stat_sim
 
-def compute_series_stability(sigs_list):
-  valid = [s for s in sigs_list if s is not None]
-  if len(valid) < 2:
+def analyze_series_dynamics(matches_list):
+  """Считает индивидуальную стабильность каждого из 3 матчей, тренд изменения (Δ%) и дни отдыха."""
+  valid = [m for m in matches_list if m.get("sig") is not None]
+  if not valid:
     return 100.0
-  pair_scores = []
-  for i in range(len(valid)):
-    for j in range(i + 1, len(valid)):
-      hm_s, st_s = _pairwise_base_score(valid[i], valid[j])
-      pair_scores.append(0.6 * hm_s + 0.4 * st_s)
-  return round(float(np.mean(pair_scores)), 1)
 
-def compute_similarity_details(sig_base, sig_cand, stab_base=100.0, stab_cand=100.0):
-  """Возвращает (итоговый %, % тепловых карт, % игровой статистики)."""
+  # Сортируем копию по дате от старого к новому для расчёта отдыха и тренда
+  def parse_d(d_str):
+    try:
+      return datetime.strptime(str(d_str).strip(), "%d.%m.%Y")
+    except Exception:
+      return datetime.min
+
+  chron = sorted(valid, key=lambda x: parse_d(x.get("date", "")))
+  n = len(chron)
+
+  for idx, m in enumerate(chron):
+    # 1. Индивидуальная стабильность конкретного матча (насколько он близок к остальным играм команды)
+    if n < 2:
+      base_stab = 100.0
+    else:
+      others = [chron[j]["sig"] for j in range(n) if j != idx]
+      scores = []
+      for o_sig in others:
+        hm_s, st_s = _pairwise_base_score(m["sig"], o_sig)
+        scores.append(0.6 * hm_s + 0.4 * st_s)
+      base_stab = float(np.mean(scores))
+
+    # 2. Интервал отдыха между матчами (учёт усталости / плотного графика)
+    rest_days = None
+    if idx > 0:
+      d_curr = parse_d(m.get("date", ""))
+      d_prev = parse_d(chron[idx - 1].get("date", ""))
+      if d_curr != datetime.min and d_prev != datetime.min:
+        rest_days = max((d_curr - d_prev).days, 1)
+        if rest_days <= 3:
+          base_stab = max(0.0, base_stab - 4.5)  # поправка на усталость при игре через 2-3 дня
+
+    m["match_stability"] = round(base_stab, 1)
+    m["rest_days"] = rest_days
+
+    # 3. Вектор изменения (тренд Δ%) относительно предыдущей игры
+    if idx == 0:
+      m["trend_delta"] = 0.0
+    else:
+      m["trend_delta"] = round(m["match_stability"] - chron[idx - 1]["match_stability"], 1)
+
+  avg_stab = round(float(np.mean([m["match_stability"] for m in chron])), 1)
+  return avg_stab
+
+def compute_series_stability(sigs_list):
+  """Совместимость со старым вызовом."""
+  wrapped = [{"sig": s} for s in sigs_list if s is not None]
+  return analyze_series_dynamics(wrapped)
+
+def compute_similarity_details(sig_base, sig_cand, stab_base=100.0, stab_cand=100.0, trend_base=0.0, trend_cand=0.0):
+  """Возвращает (итоговый %, % карт, % статистики) с синхронным учётом динамики (тренда)."""
   hm_sim, stat_sim = _pairwise_base_score(sig_base, sig_cand)
-  stab_diff = abs(float(stab_base) - float(stab_cand))
-  stab_sim = max(0.0, 100.0 - stab_diff * 1.8)
 
-  total = 0.50 * hm_sim + 0.30 * stat_sim + 0.20 * stab_sim
+  # Сравниваем уровень стабильности в этом матче + синхронность направления сдвига (тренда)
+  stab_diff = abs(float(stab_base) - float(stab_cand))
+  trend_diff = abs(float(trend_base) - float(trend_cand))
+  dyn_sim = max(0.0, 100.0 - (stab_diff * 1.2 + trend_diff * 1.4))
+
+  total = 0.45 * hm_sim + 0.30 * stat_sim + 0.25 * dyn_sim
   return (
       min(max(round(total, 1), 0.0), 100.0),
       min(max(round(hm_sim, 1), 0.0), 100.0),
