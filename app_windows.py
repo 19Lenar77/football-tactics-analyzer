@@ -683,6 +683,31 @@ class FootballTacticsApp:
                     main_stability_display,
                 ),
             )
+
+            # Главная сводная строка матча основной команды.
+            # Добавляется перед подстроками ТОП-3, чтобы в выгрузку
+            # (Excel 2003 / CSV cp1251) попадала собственная статистика
+            # основной команды: Влад / Уд / Линия, дни отдыха,
+            # стабильность и тренд матча.
+            self.export_rows.append({
+                "Основная команда": main_match["team"],
+                "Дата матча (Основная)": main_match["date"],
+                "Стабильность матча (Основная)": (
+                    f"{main_match.get('match_stability', 100.0)}%"
+                ),
+                "Тренд (Основная)": (
+                    f"{main_match.get('trend_delta', 0.0):+.1f}%"
+                ),
+                "Команда сравнения": team_summary,
+                "Дата матча (Сравнение)": comp_date_display,
+                "Стабильность матча (Сравнение)": "",
+                "Тренд (Сравнение)": "",
+                "Место в ТОП-3": "—",
+                "Соответствие (%)": "",
+                "Карты (%)": "",
+                "Статистика (%)": "",
+            })
+
             scored = sorted(
                 (
                     (
@@ -864,7 +889,14 @@ class FootballTacticsApp:
             output_dir, f"Heatmap_{safe_team}_{safe_date}.png"
         )
 
-        report.to_csv(csv_path, index=False, sep=";")
+        # Excel 2003: родная кодировка русского Windows (cp1251).
+        report.to_csv(
+            csv_path,
+            index=False,
+            sep=";",
+            encoding="cp1251",
+            errors="replace",
+        )
         if self.pair_lookup:
             first_pair = next(iter(self.pair_lookup.values()))
             self._draw_match_overlay(*first_pair)
