@@ -19,7 +19,6 @@ from flashscore_engine import (
 import matplotlib
 
 matplotlib.use("TkAgg")
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import numpy as np
@@ -104,6 +103,7 @@ class TeamBlockWidget(tk.LabelFrame):
         self.tree.column("date", width=100, anchor="center")
         self.tree.column("data", width=105, anchor="center")
         self.tree.pack(fill=tk.X, pady=(4, 2))
+        self.tree.bind("<Double-1>", self._on_date_double_click)
 
     def _paste_text(self, event=None):
         try:
@@ -118,6 +118,70 @@ class TeamBlockWidget(tk.LabelFrame):
         menu.add_command(label="Очистить", command=self.clear_all)
         menu.tk_popup(event.x_root, event.y_root)
         menu.grab_release()
+
+    def _on_date_double_click(self, event):
+        if self.tree.identify("region", event.x, event.y) != "cell":
+            return
+        if self.tree.identify_column(event.x) != "#2":
+            return
+        item = self.tree.identify_row(event.y)
+        if not item:
+            return
+        bbox = self.tree.bbox(item, "#2")
+        if not bbox:
+            return
+        x, y, width, height = bbox
+        values = self.tree.item(item, "values")
+        current_date = str(values[1]) if len(values) > 1 else ""
+
+        editor = tk.Entry(
+            self.tree,
+            justify="center",
+            bg="#1e2124",
+            fg="white",
+            insertbackground="white",
+            relief=tk.SOLID,
+            bd=1,
+        )
+        editor.insert(0, current_date)
+        editor.select_range(0, tk.END)
+        editor.place(x=x, y=y, width=width, height=height)
+        editor.focus_set()
+
+        state = {"done": False}
+
+        def commit(_event=None):
+            if state["done"]:
+                return
+            state["done"] = True
+            new_date = editor.get().strip()
+            try:
+                editor.destroy()
+            except tk.TclError:
+                pass
+            if new_date and new_date != current_date:
+                try:
+                    vals = list(self.tree.item(item, "values"))
+                    vals[1] = new_date
+                    self.tree.item(item, values=vals)
+                    idx = self.tree.index(item)
+                    if 0 <= idx < len(self.matches_data):
+                        self.matches_data[idx]["date"] = new_date
+                except tk.TclError:
+                    pass
+
+        def cancel(_event=None):
+            if state["done"]:
+                return
+            state["done"] = True
+            try:
+                editor.destroy()
+            except tk.TclError:
+                pass
+
+        editor.bind("<Return>", commit)
+        editor.bind("<FocusOut>", commit)
+        editor.bind("<Escape>", cancel)
 
     def update_stability(self):
         sigs_count = sum(
@@ -336,12 +400,8 @@ class FootballTacticsApp:
         )
         self.btn_export.pack(side=tk.LEFT, padx=10)
 
-        split = tk.PanedWindow(
-            tab3, orient=tk.HORIZONTAL, bg="#1e2124", sashwidth=5
-        )
-        split.pack(fill=tk.BOTH, expand=True)
-        left_results = tk.Frame(split, bg="#282b30")
-        split.add(left_results, width=780)
+        left_results = tk.Frame(tab3, bg="#282b30")
+        left_results.pack(fill=tk.BOTH, expand=True)
         columns = (
             "main_team",
             "main_date",
@@ -363,15 +423,14 @@ class FootballTacticsApp:
         self.res_tree.heading("hm_pct", text="Карты (%)")
         self.res_tree.heading("stat_pct", text="Статистика (%)")
         self.res_tree.heading("stability", text="Стабильность (3 игры)")
-        self.res_tree.column("main_team", width=170, anchor="w")
-        self.res_tree.column("main_date", width=85, anchor="center")
-        self.res_tree.column("comp_team", width=145, anchor="w")
-        self.res_tree.column("comp_date", width=85, anchor="center")
-        self.res_tree.column("hm_pct", width=75, anchor="center")
-        self.res_tree.column("stat_pct", width=85, anchor="center")
-        self.res_tree.column("stability", width=115, anchor="center")
+        self.res_tree.column("main_team", width=240, anchor="w")
+        self.res_tree.column("main_date", width=110, anchor="center")
+        self.res_tree.column("comp_team", width=200, anchor="w")
+        self.res_tree.column("comp_date", width=110, anchor="center")
+        self.res_tree.column("hm_pct", width=100, anchor="center")
+        self.res_tree.column("stat_pct", width=110, anchor="center")
+        self.res_tree.column("stability", width=150, anchor="center")
         self.res_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
-        self.res_tree.bind("<<TreeviewSelect>>", self.on_row_select)
 
         memo_text = (
             "СПРАВКА: Линия < 48 м — игра от обороны (низкий блок, контратаки, «автобус»)\n"
@@ -388,13 +447,10 @@ class FootballTacticsApp:
         )
         self.memo_label.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(0, 4))
 
-        right_results = tk.Frame(split, bg="#1e2124")
-        split.add(right_results)
+        # Скрытый Figure используется только для экспорта PNG-отчёта.
         self.fig, self.ax = plt.subplots(
             figsize=(5.2, 4.2), facecolor="#1e2124"
         )
-        self.canvas = FigureCanvasTkAgg(self.fig, master=right_results)
-        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         self._draw_empty_pitch(
             "Выберите подстроку для просмотра тепловой карты"
         )
@@ -427,7 +483,6 @@ class FootballTacticsApp:
         self.ax.set_xticks([])
         self.ax.set_yticks([])
         self.ax.set_title(title, color="white", fontsize=9)
-        self.canvas.draw()
 
     def export_colab_task(self):
         if len(self.main_block.matches_data) != 3:
@@ -1121,13 +1176,6 @@ class FootballTacticsApp:
                     color="blue",
                     s=30,
                 )
-        self.canvas.draw()
-
-    def on_row_select(self, event=None):
-        selection = self.res_tree.selection()
-        if not selection or selection[0] not in self.pair_lookup:
-            return
-        self._draw_match_overlay(*self.pair_lookup[selection[0]])
 
     def export_results(self):
         if not self.export_rows:
