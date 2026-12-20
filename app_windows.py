@@ -351,10 +351,42 @@ class FootballTacticsApp:
         )
         self.main_block.pack(fill=tk.X, pady=5)
 
+        # ------------------------------------------------------------------
+        # Вкладка 2: прокручиваемый контейнер для 5 карточек кандидатов.
+        # ------------------------------------------------------------------
         tab2 = tk.Frame(self.notebook, bg="#1e2124", padx=10, pady=10)
         self.notebook.add(tab2, text=" 2. Пять кандидатов ")
-        grid_frame = tk.Frame(tab2, bg="#1e2124")
-        grid_frame.pack(fill=tk.BOTH, expand=True)
+
+        candidates_container = tk.Frame(tab2, bg="#1e2124")
+        candidates_container.pack(fill=tk.BOTH, expand=True)
+
+        self.candidates_canvas = tk.Canvas(
+            candidates_container, bg="#1e2124", highlightthickness=0
+        )
+        self._candidates_vscroll = ttk.Scrollbar(
+            candidates_container,
+            orient="vertical",
+            command=self.candidates_canvas.yview,
+        )
+        self.candidates_canvas.configure(
+            yscrollcommand=self._candidates_vscroll.set
+        )
+
+        self._candidates_vscroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.candidates_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        grid_frame = tk.Frame(self.candidates_canvas, bg="#1e2124")
+        self._candidates_window_id = self.candidates_canvas.create_window(
+            (0, 0), window=grid_frame, anchor="nw"
+        )
+
+        grid_frame.bind(
+            "<Configure>", self._on_candidates_frame_configure
+        )
+        self.candidates_canvas.bind(
+            "<Configure>", self._on_candidates_canvas_configure
+        )
+
         self.cand_blocks = []
         for index in range(5):
             row, column = divmod(index, 2)
@@ -369,6 +401,9 @@ class FootballTacticsApp:
             self.cand_blocks.append(block)
         grid_frame.columnconfigure(0, weight=1)
         grid_frame.columnconfigure(1, weight=1)
+
+        # Колесо мыши прокручивает кандидатов, только когда активна 2-я вкладка.
+        self.root.bind_all("<MouseWheel>", self._on_candidates_mousewheel)
 
         tab3 = tk.Frame(self.notebook, bg="#1e2124", padx=10, pady=10)
         self.notebook.add(tab3, text=" 3. Совпадения и отчёт ")
@@ -396,6 +431,18 @@ class FootballTacticsApp:
             command=self.export_results,
         )
         self.btn_export.pack(side=tk.LEFT, padx=10)
+        # Новая кнопка: сравнение двух сохранённых отчётов.
+        self.btn_compare = tk.Button(
+            ctrl_bar,
+            text="⚖ Сравнить 2 отчёта (Команда А vs Команда Б)",
+            bg="#faa61a",
+            fg="black",
+            font=("Arial", 9, "bold"),
+            padx=12,
+            pady=6,
+            command=self.compare_two_reports,
+        )
+        self.btn_compare.pack(side=tk.LEFT, padx=6)
 
         # Итоговая таблица растянута на 100% ширины окна.
         results_frame = tk.Frame(tab3, bg="#282b30")
@@ -435,19 +482,70 @@ class FootballTacticsApp:
 
         memo_text = (
             f"СПРАВКА: В таблицу выводятся только совпадения выше порога {SIMILARITY_THRESHOLD:.0f}%.\n"
-            "СПРАВКА: Линия < 48 м — игра от обороны (низкий блок, контратаки, «автобус»)\n"
-            "СПРАВКА: Линия 48–54 м — сбалансированная, позиционная игра в середине поля\n"
-            "СПРАВКА: Линия > 55 м — высокая линия обороны и активный прессинг на чужой половине"
+            "СПРАВКА: М1, М2, М3 — три последних матча основной команды (от самого свежего М1 к более раннему М3); "
+            "«Совпадений: X/3» — сколько из 3 игр совпало выше порога.\n"
+            "СПРАВКА: Карты (%) — схожесть расстановки и зон активности игроков на поле.\n"
+            "СПРАВКА: Статистика (%) — схожесть владения мячом, количества ударов и темпа игры.\n"
+            "СПРАВКА: Стабильность (%) — соответствие рисунка игры базовому стилю команды; "
+            "Тренд (+/- %) — сдвиг интенсивности относительно прошлой игры.\n"
+            "СПРАВКА: Линия (м) — средняя высота расположения команды на поле "
+            "(< 48 м — низкий блок и контратаки; 48–54 м — сбалансированная игра; "
+            "> 55 м — высокий прессинг)."
         )
-        self.memo_label = tk.Label(
+        self.memo_text = tk.Text(
             results_frame,
-            text=memo_text,
-            justify=tk.LEFT,
+            height=8,
+            wrap=tk.WORD,
             bg="#282b30",
             fg="#b9bbbe",
             font=("Arial", 8),
+            relief=tk.FLAT,
+            bd=0,
+            padx=6,
+            pady=4,
         )
-        self.memo_label.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(0, 4))
+        self.memo_text.insert("1.0", memo_text)
+        self.memo_text.config(state=tk.DISABLED)
+        self.memo_text.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(0, 4))
+
+    # ------------------------------------------------------------------
+    # Прокрутка вкладки кандидатов.
+    # ------------------------------------------------------------------
+    def _on_candidates_frame_configure(self, _event=None):
+        try:
+            self.candidates_canvas.configure(
+                scrollregion=self.candidates_canvas.bbox("all")
+            )
+        except tk.TclError:
+            pass
+
+    def _on_candidates_canvas_configure(self, event):
+        try:
+            self.candidates_canvas.itemconfigure(
+                self._candidates_window_id, width=event.width
+            )
+        except tk.TclError:
+            pass
+
+    def _on_candidates_mousewheel(self, event):
+        # Прокручиваем кандидатов только когда активна 2-я вкладка.
+        try:
+            current_tab = self.notebook.select()
+            if not current_tab:
+                return
+            if self.notebook.index(current_tab) != 1:
+                return
+        except Exception:
+            return
+        try:
+            delta = event.delta
+            if delta == 0:
+                return
+            self.candidates_canvas.yview_scroll(
+                int(-1 * (delta / 120)), "units"
+            )
+        except tk.TclError:
+            pass
 
     def export_colab_task(self):
         if len(self.main_block.matches_data) != 3:
@@ -991,11 +1089,16 @@ class FootballTacticsApp:
                 ),
             )
 
-        # Справочные строки по высоте линии обороны.
+        # Справочные строки с расшифровкой всех обозначений.
         for memo_text in (
-            "СПРАВКА: Линия < 48 м — игра от обороны (низкий блок, контратаки, «автобус»)",
-            "СПРАВКА: Линия 48–54 м — сбалансированная, позиционная игра в середине поля",
-            "СПРАВКА: Линия > 55 м — высокая линия обороны и активный прессинг на чужой половине",
+            f"СПРАВКА: В таблицу выводятся только совпадения выше порога {SIMILARITY_THRESHOLD:.0f}%.",
+            "СПРАВКА: М1, М2, М3 — три последних матча основной команды (от самого свежего М1 к более раннему М3); «Совпадений: X/3» — сколько из 3 игр совпало выше порога.",
+            "СПРАВКА: Карты (%) — схожесть расстановки и зон активности игроков на поле.",
+            "СПРАВКА: Статистика (%) — схожесть владения мячом, количества ударов и темпа игры.",
+            "СПРАВКА: Стабильность (%) — соответствие рисунка игры базовому стилю команды; Тренд (+/- %) — сдвиг интенсивности относительно прошлой игры.",
+            "СПРАВКА: Линия < 48 м — игра от обороны (низкий блок, контратаки, «автобус»).",
+            "СПРАВКА: Линия 48–54 м — сбалансированная, позиционная игра в середине поля.",
+            "СПРАВКА: Линия > 55 м — высокая линия обороны и активный прессинг на чужой половине.",
         ):
             self.export_rows.append({
                 "Основная команда": memo_text,
@@ -1068,6 +1171,304 @@ class FootballTacticsApp:
             f"{xlsx_path}\n"
             f"{csv_path}",
         )
+
+    # ------------------------------------------------------------------
+    # Сравнение двух сохранённых отчётов CSV (Команда А vs Команда Б).
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _detect_csv_encoding(path):
+        with open(path, "rb") as raw_file:
+            raw = raw_file.read()
+        if raw.startswith(b"\xef\xbb\xbf"):
+            return "utf-8-sig"
+        try:
+            raw.decode("utf-8")
+            return "utf-8"
+        except UnicodeDecodeError:
+            return "cp1251"
+
+    @staticmethod
+    def _line_style(line_m):
+        try:
+            line_val = float(line_m)
+        except (TypeError, ValueError):
+            return "—"
+        if line_val <= 0:
+            return "—"
+        if line_val < 48:
+            return "Низкий блок, контратаки"
+        if line_val <= 54:
+            return "Сбалансированная игра"
+        return "Высокий прессинг"
+
+    def _parse_report_csv(self, path):
+        encoding = self._detect_csv_encoding(path)
+        df = pd.read_csv(
+            path,
+            sep=";",
+            encoding=encoding,
+            dtype=str,
+            keep_default_na=False,
+        )
+        if "Основная команда" not in df.columns:
+            raise ValueError(
+                f"В CSV отсутствует колонка 'Основная команда': {path}"
+            )
+
+        # Название основной команды — из первой обычной строки отчёта.
+        team_name = ""
+        for _, row in df.iterrows():
+            main_col = str(row.get("Основная команда", "")).strip()
+            if (
+                main_col
+                and not main_col.startswith("🏆")
+                and not main_col.startswith("СПРАВКА")
+            ):
+                team_name = main_col
+                break
+
+        summary_rows = df[
+            df["Основная команда"].astype(str).str.startswith("🏆")
+        ]
+
+        avg_poss = 0.0
+        avg_shots = 0.0
+        avg_line = 0.0
+        overall_stability = ""
+
+        for _, row in summary_rows.iterrows():
+            comp_col = str(row.get("Команда сравнения", ""))
+            if "Совпадения выше порога" in comp_col:
+                overall_stability = str(
+                    row.get("Стабильность матча (Основная)", "")
+                ).strip()
+                date_comp = str(row.get("Дата матча (Сравнение)", ""))
+                match = re.search(r"Владение:([\d.,]+)%", date_comp)
+                if match:
+                    try:
+                        avg_poss = float(match.group(1).replace(",", "."))
+                    except ValueError:
+                        avg_poss = 0.0
+                match = re.search(r"Удары:([\d.,]+)", date_comp)
+                if match:
+                    try:
+                        avg_shots = float(match.group(1).replace(",", "."))
+                    except ValueError:
+                        avg_shots = 0.0
+                match = re.search(r"Линия:([\d.,]+)", date_comp)
+                if match:
+                    try:
+                        avg_line = float(match.group(1).replace(",", "."))
+                    except ValueError:
+                        avg_line = 0.0
+                break
+
+        candidates = []
+        total_matches_above = 0
+        for _, row in summary_rows.iterrows():
+            comp_col = str(row.get("Команда сравнения", ""))
+            if "Совпадения выше порога" in comp_col:
+                continue
+            team = comp_col.strip()
+            if not team or team == "—":
+                continue
+            rank_col = str(row.get("Ранг совпадения", ""))
+            matches_count = 0
+            match = re.search(r"Совпадений:\s*(\d+)/", rank_col)
+            if match:
+                matches_count = int(match.group(1))
+                total_matches_above += matches_count
+            match_pct = 0.0
+            try:
+                match_pct = float(
+                    str(row.get("Соответствие (%)", "0")).replace(",", ".")
+                )
+            except (ValueError, TypeError):
+                match_pct = 0.0
+            cand_stability = str(
+                row.get("Стабильность матча (Сравнение)", "")
+            ).strip()
+            candidates.append({
+                "team": team,
+                "matches_count": matches_count,
+                "match_pct": match_pct,
+                "stability": cand_stability,
+            })
+
+        closest = (
+            max(candidates, key=lambda c: c["match_pct"])
+            if candidates
+            else None
+        )
+
+        return {
+            "team": team_name or os.path.basename(path),
+            "avg_poss": avg_poss,
+            "avg_shots": avg_shots,
+            "avg_line": avg_line,
+            "overall_stability": overall_stability,
+            "total_matches_above": total_matches_above,
+            "candidates": candidates,
+            "closest": closest,
+        }
+
+    def compare_two_reports(self):
+        file_a = filedialog.askopenfilename(
+            title="Выберите CSV-отчёт Команды А (TOP3_*.csv)",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        )
+        if not file_a:
+            return
+        file_b = filedialog.askopenfilename(
+            title="Выберите CSV-отчёт Команды Б (TOP3_*.csv)",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        )
+        if not file_b:
+            return
+        try:
+            data_a = self._parse_report_csv(file_a)
+            data_b = self._parse_report_csv(file_b)
+        except Exception as error:
+            messagebox.showerror(
+                "Ошибка чтения отчётов",
+                f"Не удалось прочитать CSV:\n{error}",
+            )
+            return
+        self._show_comparison_window(data_a, data_b)
+
+    def _show_comparison_window(self, data_a, data_b):
+        win = tk.Toplevel(self.root)
+        win.title(
+            f"Сравнение: {data_a['team']} vs {data_b['team']}"
+        )
+        win.geometry("1050x640")
+        win.configure(bg="#18191c")
+
+        header = tk.Frame(win, bg="#202225", pady=8, padx=12)
+        header.pack(fill=tk.X)
+        tk.Label(
+            header,
+            text="⚖ СРАВНЕНИЕ ДВУХ ОТЧЁТОВ",
+            bg="#202225",
+            fg="white",
+            font=("Arial", 12, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            header,
+            text=(
+                f"Команда А: {data_a['team']}   |   "
+                f"Команда Б: {data_b['team']}"
+            ),
+            bg="#202225",
+            fg="#faa61a",
+            font=("Arial", 10, "bold"),
+        ).pack(side=tk.RIGHT)
+
+        table_frame = tk.Frame(win, bg="#282b30")
+        table_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        tree = ttk.Treeview(
+            table_frame,
+            columns=("metric", "team_a", "team_b"),
+            show="headings",
+            height=20,
+        )
+        tree.heading("metric", text="Показатель")
+        tree.heading("team_a", text=f"Команда А: {data_a['team']}")
+        tree.heading("team_b", text=f"Команда Б: {data_b['team']}")
+        tree.column("metric", width=300, anchor="w")
+        tree.column("team_a", width=320, anchor="center")
+        tree.column("team_b", width=320, anchor="center")
+        tree.pack(fill=tk.BOTH, expand=True)
+
+        def add_row(metric, a_val, b_val):
+            tree.insert("", tk.END, values=(metric, a_val, b_val))
+
+        add_row(
+            "Среднее владение мячом (%)",
+            f"{data_a['avg_poss']:.1f}%",
+            f"{data_b['avg_poss']:.1f}%",
+        )
+        add_row(
+            "Средние удары за матч",
+            f"{data_a['avg_shots']:.1f}",
+            f"{data_b['avg_shots']:.1f}",
+        )
+        add_row(
+            "Средняя линия обороны (м)",
+            f"{data_a['avg_line']:.1f} м",
+            f"{data_b['avg_line']:.1f} м",
+        )
+        add_row(
+            "Стиль по линии обороны",
+            self._line_style(data_a["avg_line"]),
+            self._line_style(data_b["avg_line"]),
+        )
+        add_row(
+            "Общая стабильность (%)",
+            data_a["overall_stability"] or "—",
+            data_b["overall_stability"] or "—",
+        )
+        add_row(
+            "Совпадений выше порога (всего пар)",
+            str(data_a["total_matches_above"]),
+            str(data_b["total_matches_above"]),
+        )
+        unique_a = len({c["team"] for c in data_a["candidates"]})
+        unique_b = len({c["team"] for c in data_b["candidates"]})
+        add_row(
+            "Уникальных команд-кандидатов выше порога",
+            str(unique_a),
+            str(unique_b),
+        )
+
+        closest_a = data_a["closest"]
+        closest_b = data_b["closest"]
+        closest_a_str = (
+            f"{closest_a['team']} ({closest_a['match_pct']:.1f}%)"
+            if closest_a
+            else "—"
+        )
+        closest_b_str = (
+            f"{closest_b['team']} ({closest_b['match_pct']:.1f}%)"
+            if closest_b
+            else "—"
+        )
+        add_row(
+            "Ближайший тактический аналог",
+            closest_a_str,
+            closest_b_str,
+        )
+        add_row(
+            "Стабильность ближайшего аналога (%)",
+            closest_a["stability"] if closest_a else "—",
+            closest_b["stability"] if closest_b else "—",
+        )
+
+        memo = tk.Label(
+            win,
+            text=(
+                "СПРАВКА: Владение / Удары / Линия — усреднённые показатели "
+                "основной команды по 3 матчам. «Совпадений выше порога» — "
+                "суммарное число пар (матч основной команды ↔ матч кандидата) "
+                "с превышением порога. Ближайший тактический аналог — "
+                "команда-кандидат с максимальным процентом соответствия."
+            ),
+            justify=tk.LEFT,
+            bg="#18191c",
+            fg="#b9bbbe",
+            font=("Arial", 8),
+            wraplength=1000,
+        )
+        memo.pack(fill=tk.X, padx=10, pady=(0, 4))
+
+        tk.Button(
+            win,
+            text="Закрыть",
+            bg="#4f545c",
+            fg="white",
+            command=win.destroy,
+        ).pack(pady=6)
 
     def reset_all(self):
         self.main_block.clear_all()
