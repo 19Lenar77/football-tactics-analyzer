@@ -1,5 +1,4 @@
 from collections import Counter
-from io import BytesIO
 import json
 import os
 import re
@@ -11,18 +10,13 @@ from zipfile import BadZipFile, ZipFile
 from flashscore_engine import (
     analyze_series_dynamics,
     build_match_signature,
-    compute_series_stability,
-    compute_similarity,
     compute_similarity_details,
     parse_flashscore_url,
 )
-import matplotlib
-
-matplotlib.use("TkAgg")
-import matplotlib.patches as patches
-import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
+
+# Минимальный порог схожести, при котором совпадение выводится в таблицу.
+SIMILARITY_THRESHOLD = 70.0
 
 
 class TeamBlockWidget(tk.LabelFrame):
@@ -97,10 +91,10 @@ class TeamBlockWidget(tk.LabelFrame):
             self, columns=("team", "date", "data"), show="headings", height=3
         )
         self.tree.heading("team", text="Команда")
-        self.tree.heading("date", text="Дата матча")
+        self.tree.heading("date", text="Дата матча (двойной клик — правка)")
         self.tree.heading("data", text="Данные")
         self.tree.column("team", width=170, anchor="w")
-        self.tree.column("date", width=100, anchor="center")
+        self.tree.column("date", width=170, anchor="center")
         self.tree.column("data", width=105, anchor="center")
         self.tree.pack(fill=tk.X, pady=(4, 2))
         self.tree.bind("<Double-1>", self._on_date_double_click)
@@ -159,16 +153,19 @@ class TeamBlockWidget(tk.LabelFrame):
                 editor.destroy()
             except tk.TclError:
                 pass
-            if new_date and new_date != current_date:
-                try:
+            if not new_date:
+                return
+            try:
+                if new_date != current_date:
                     vals = list(self.tree.item(item, "values"))
                     vals[1] = new_date
                     self.tree.item(item, values=vals)
-                    idx = self.tree.index(item)
-                    if 0 <= idx < len(self.matches_data):
-                        self.matches_data[idx]["date"] = new_date
-                except tk.TclError:
-                    pass
+                idx = self.tree.index(item)
+                if 0 <= idx < len(self.matches_data):
+                    self.matches_data[idx]["date"] = new_date
+                    self.matches_data[idx]["manual_date"] = True
+            except tk.TclError:
+                pass
 
         def cancel(_event=None):
             if state["done"]:
@@ -264,6 +261,7 @@ class TeamBlockWidget(tk.LabelFrame):
                     "url": link,
                     "df": None,
                     "sig": None,
+                    "manual_date": False,
                 })
             self.after(0, lambda: self._on_success(main_team, matches))
         except Exception as error:
@@ -297,7 +295,6 @@ class FootballTacticsApp:
             value="Готов к работе. Вставьте 3 ссылки Flashscore на вкладке 1."
         )
         self.export_rows = []
-        self.pair_lookup = {}
         self._build_ui()
 
     def _build_ui(self):
@@ -374,12 +371,12 @@ class FootballTacticsApp:
         grid_frame.columnconfigure(1, weight=1)
 
         tab3 = tk.Frame(self.notebook, bg="#1e2124", padx=10, pady=10)
-        self.notebook.add(tab3, text=" 3. ТОП-3 и отчет ")
+        self.notebook.add(tab3, text=" 3. Совпадения и отчёт ")
         ctrl_bar = tk.Frame(tab3, bg="#1e2124")
         ctrl_bar.pack(fill=tk.X, pady=(0, 8))
         tk.Button(
             ctrl_bar,
-            text="▶ ЗАПУСТИТЬ СРАВНЕНИЕ (ТОП-3)",
+            text="▶ ЗАПУСТИТЬ СРАВНЕНИЕ (каждый с каждым)",
             bg="#5865f2",
             fg="white",
             font=("Arial", 10, "bold"),
@@ -389,7 +386,7 @@ class FootballTacticsApp:
         ).pack(side=tk.LEFT)
         self.btn_export = tk.Button(
             ctrl_bar,
-            text="💾 Экспортировать Excel, CSV и PNG",
+            text="💾 Экспортировать Excel и CSV",
             bg="#3ba55c",
             fg="white",
             font=("Arial", 9, "bold"),
@@ -400,8 +397,10 @@ class FootballTacticsApp:
         )
         self.btn_export.pack(side=tk.LEFT, padx=10)
 
-        left_results = tk.Frame(tab3, bg="#282b30")
-        left_results.pack(fill=tk.BOTH, expand=True)
+        # Итоговая таблица растянута на 100% ширины окна.
+        results_frame = tk.Frame(tab3, bg="#282b30")
+        results_frame.pack(fill=tk.BOTH, expand=True)
+
         columns = (
             "main_team",
             "main_date",
@@ -412,33 +411,36 @@ class FootballTacticsApp:
             "stability",
         )
         self.res_tree = ttk.Treeview(
-            left_results, columns=columns, show="headings", height=16
+            results_frame, columns=columns, show="headings", height=20
         )
         self.res_tree.heading(
-            "main_team", text="Основная команда / Схожесть"
+            "main_team", text="Основная команда / Матч кандидата"
         )
-        self.res_tree.heading("main_date", text="Дата матча (Осн.)")
-        self.res_tree.heading("comp_team", text="Команда сравнения")
-        self.res_tree.heading("comp_date", text="Дата матча (Сравн.)")
+        self.res_tree.heading("main_date", text="Дата матча (Основная)")
+        self.res_tree.heading(
+            "comp_team", text="Команда сравнения / Совпадения"
+        )
+        self.res_tree.heading("comp_date", text="Дата / Статистика (Сравнение)")
         self.res_tree.heading("hm_pct", text="Карты (%)")
         self.res_tree.heading("stat_pct", text="Статистика (%)")
-        self.res_tree.heading("stability", text="Стабильность (3 игры)")
-        self.res_tree.column("main_team", width=240, anchor="w")
-        self.res_tree.column("main_date", width=110, anchor="center")
-        self.res_tree.column("comp_team", width=200, anchor="w")
-        self.res_tree.column("comp_date", width=110, anchor="center")
-        self.res_tree.column("hm_pct", width=100, anchor="center")
-        self.res_tree.column("stat_pct", width=110, anchor="center")
-        self.res_tree.column("stability", width=150, anchor="center")
+        self.res_tree.heading("stability", text="Стабильность матча")
+        self.res_tree.column("main_team", width=300, anchor="w", stretch=True)
+        self.res_tree.column("main_date", width=120, anchor="center", stretch=True)
+        self.res_tree.column("comp_team", width=300, anchor="w", stretch=True)
+        self.res_tree.column("comp_date", width=180, anchor="w", stretch=True)
+        self.res_tree.column("hm_pct", width=85, anchor="center", stretch=True)
+        self.res_tree.column("stat_pct", width=95, anchor="center", stretch=True)
+        self.res_tree.column("stability", width=130, anchor="center", stretch=True)
         self.res_tree.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         memo_text = (
+            f"СПРАВКА: В таблицу выводятся только совпадения выше порога {SIMILARITY_THRESHOLD:.0f}%.\n"
             "СПРАВКА: Линия < 48 м — игра от обороны (низкий блок, контратаки, «автобус»)\n"
             "СПРАВКА: Линия 48–54 м — сбалансированная, позиционная игра в середине поля\n"
             "СПРАВКА: Линия > 55 м — высокая линия обороны и активный прессинг на чужой половине"
         )
         self.memo_label = tk.Label(
-            left_results,
+            results_frame,
             text=memo_text,
             justify=tk.LEFT,
             bg="#282b30",
@@ -446,43 +448,6 @@ class FootballTacticsApp:
             font=("Arial", 8),
         )
         self.memo_label.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=(0, 4))
-
-        # Скрытый Figure используется только для экспорта PNG-отчёта.
-        self.fig, self.ax = plt.subplots(
-            figsize=(5.2, 4.2), facecolor="#1e2124"
-        )
-        self._draw_empty_pitch(
-            "Выберите подстроку для просмотра тепловой карты"
-        )
-
-    def _draw_empty_pitch(self, title):
-        self.ax.clear()
-        self.ax.set_xlim(0, 105)
-        self.ax.set_ylim(0, 68)
-        self.ax.set_facecolor("#24292e")
-        self.ax.add_patch(
-            patches.Rectangle(
-                (0, 0),
-                105,
-                68,
-                linewidth=1.3,
-                edgecolor="#c7d5cc",
-                facecolor="none",
-            )
-        )
-        self.ax.plot([52.5, 52.5], [0, 68], color="#c7d5cc", linewidth=1.0)
-        self.ax.add_patch(
-            patches.Circle(
-                (52.5, 34),
-                9.15,
-                linewidth=1.0,
-                edgecolor="#c7d5cc",
-                facecolor="none",
-            )
-        )
-        self.ax.set_xticks([])
-        self.ax.set_yticks([])
-        self.ax.set_title(title, color="white", fontsize=9)
 
     def export_colab_task(self):
         if len(self.main_block.matches_data) != 3:
@@ -504,6 +469,8 @@ class FootballTacticsApp:
         matches = []
         for block in [self.main_block, *candidate_blocks]:
             for match_index, match in enumerate(block.matches_data, 1):
+                # Берём именно те даты и названия, которые сейчас отображаются
+                # в таблицах (с учётом ручной правки).
                 matches.append({
                     "slot_id": block.slot_id,
                     "match_idx": match_index,
@@ -659,15 +626,26 @@ class FootballTacticsApp:
                     and not df[date_column].dropna().empty
                     else ""
                 )
+
+                # КРИТИЧНО: если пользователь редактировал дату вручную
+                # (manual_date=True), НЕ перезаписываем её из ZIP/манифеста.
+                if existing.get("manual_date"):
+                    final_date = existing.get("date", csv_date)
+                    manual_flag = True
+                else:
+                    final_date = metadata.get(
+                        "date", existing.get("date", csv_date)
+                    )
+                    manual_flag = bool(metadata.get("manual_date", False))
+
                 match_data = {
                     "team": team_name,
                     "opponent": opponent_name,
-                    "date": metadata.get(
-                        "date", existing.get("date", csv_date)
-                    ),
+                    "date": final_date,
                     "url": metadata.get("url", existing.get("url", "")),
                     "df": df,
                     "sig": build_match_signature(df),
+                    "manual_date": manual_flag,
                 }
                 while len(block.matches_data) < match_index:
                     block.matches_data.append({})
@@ -682,6 +660,16 @@ class FootballTacticsApp:
             for block in block_by_slot.values():
                 block._render_matches()
         self.status_var.set(f"Импортировано CSV из Colab: {imported}.")
+
+    def _format_stats(self, raw_info):
+        poss = raw_info.get("poss") or 0
+        shots = raw_info.get("shots") or 0
+        line = raw_info.get("avg_x") or 0
+        return (
+            f"Владение:{poss:.0f}% | "
+            f"Удары:{shots} | "
+            f"Линия:{line}м"
+        )
 
     def run_comparison(self):
         if len(self.main_block.matches_data) < 3 or any(
@@ -714,7 +702,13 @@ class FootballTacticsApp:
         for item in self.res_tree.get_children():
             self.res_tree.delete(item)
         self.export_rows = []
-        self.pair_lookup = {}
+
+        threshold = SIMILARITY_THRESHOLD
+
+        # Сводный рейтинг собирается по конкретным матчам кандидатов,
+        # которые совпали хотя бы с одним матчем основной команды выше порога.
+        # Ключ — id() объекта матча кандидата (уникален в рамках списка).
+        summary_entries = {}
 
         for match_index, main_match in enumerate(
             self.main_block.matches_data[:3], 1
@@ -722,12 +716,7 @@ class FootballTacticsApp:
             raw_info = (main_match.get("sig") or {}).get(
                 "raw_info", {}
             ) or {}
-            poss = raw_info.get("poss") or 0
-            shots = raw_info.get("shots") or 0
-            avg_x = raw_info.get("avg_x") or 0
-            team_summary = (
-                f"Влад:{poss:.0f}% | Уд:{shots} | Линия:{avg_x}м"
-            )
+            team_summary = self._format_stats(raw_info)
 
             main_stability_display = (
                 f"{main_match.get('match_stability', 100.0)}% "
@@ -755,10 +744,6 @@ class FootballTacticsApp:
             )
 
             # Главная сводная строка матча основной команды.
-            # Добавляется перед подстроками ТОП-3, чтобы в выгрузку
-            # (Excel 2003 / CSV cp1251) попадала собственная статистика
-            # основной команды: Влад / Уд / Линия, дни отдыха,
-            # стабильность и тренд матча.
             self.export_rows.append({
                 "Основная команда": main_match["team"],
                 "Дата матча (Основная)": main_match["date"],
@@ -772,12 +757,13 @@ class FootballTacticsApp:
                 "Дата матча (Сравнение)": comp_date_display,
                 "Стабильность матча (Сравнение)": "",
                 "Тренд (Сравнение)": "",
-                "Место в ТОП-3": "—",
+                "Ранг совпадения": "—",
                 "Соответствие (%)": "",
                 "Карты (%)": "",
                 "Статистика (%)": "",
             })
 
+            # Сравнение текущего матча основной команды со ВСЕМИ матчами кандидатов.
             scored = sorted(
                 (
                     (
@@ -796,61 +782,86 @@ class FootballTacticsApp:
                 key=lambda pair: pair[0],
                 reverse=True,
             )
-            for rank, (
-                total_pct,
-                hm_pct,
-                stat_pct,
-                candidate,
-            ) in enumerate(scored[:3], 1):
-                cand_stability_display = (
-                    f"{candidate.get('match_stability', 100.0)}% "
-                    f"({candidate.get('trend_delta', 0.0):+.1f}%)"
-                )
-                row_id = self.res_tree.insert(
+
+            matches_above = [
+                entry for entry in scored if entry[0] >= threshold
+            ]
+
+            if matches_above:
+                for rank, (
+                    total_pct,
+                    hm_pct,
+                    stat_pct,
+                    candidate,
+                ) in enumerate(matches_above, 1):
+                    cand_stability_display = (
+                        f"{candidate.get('match_stability', 100.0)}% "
+                        f"({candidate.get('trend_delta', 0.0):+.1f}%)"
+                    )
+                    self.res_tree.insert(
+                        parent_id,
+                        tk.END,
+                        values=(
+                            f"↳ #{rank}: {total_pct}%",
+                            main_match["date"],
+                            candidate["team"],
+                            candidate["date"],
+                            f"{hm_pct}%",
+                            f"{stat_pct}%",
+                            cand_stability_display,
+                        ),
+                    )
+                    self.export_rows.append({
+                        "Основная команда": main_match["team"],
+                        "Дата матча (Основная)": main_match["date"],
+                        "Стабильность матча (Основная)": (
+                            f"{main_match.get('match_stability', 100.0)}%"
+                        ),
+                        "Тренд (Основная)": (
+                            f"{main_match.get('trend_delta', 0.0):+.1f}%"
+                        ),
+                        "Команда сравнения": candidate["team"],
+                        "Дата матча (Сравнение)": candidate["date"],
+                        "Стабильность матча (Сравнение)": (
+                            f"{candidate.get('match_stability', 100.0)}%"
+                        ),
+                        "Тренд (Сравнение)": (
+                            f"{candidate.get('trend_delta', 0.0):+.1f}%"
+                        ),
+                        "Ранг совпадения": rank,
+                        "Соответствие (%)": total_pct,
+                        "Карты (%)": hm_pct,
+                        "Статистика (%)": stat_pct,
+                    })
+
+                    cid = id(candidate)
+                    if cid not in summary_entries:
+                        summary_entries[cid] = {
+                            "candidate": candidate,
+                            "matches": [],
+                        }
+                    summary_entries[cid]["matches"].append(
+                        (match_index, total_pct, hm_pct, stat_pct)
+                    )
+            else:
+                self.res_tree.insert(
                     parent_id,
                     tk.END,
                     values=(
-                        f"↳ #{rank}: {total_pct}%",
+                        f"Нет совпадений выше порога {threshold:.0f}%",
                         main_match["date"],
-                        candidate["team"],
-                        candidate["date"],
-                        f"{hm_pct}%",
-                        f"{stat_pct}%",
-                        cand_stability_display,
+                        "—",
+                        "—",
+                        "—",
+                        "—",
+                        "—",
                     ),
                 )
-                self.pair_lookup[row_id] = (
-                    main_match,
-                    candidate,
-                    total_pct,
-                )
-                self.export_rows.append({
-                    "Основная команда": main_match["team"],
-                    "Дата матча (Основная)": main_match["date"],
-                    "Стабильность матча (Основная)": (
-                        f"{main_match.get('match_stability', 100.0)}%"
-                    ),
-                    "Тренд (Основная)": (
-                        f"{main_match.get('trend_delta', 0.0):+.1f}%"
-                    ),
-                    "Команда сравнения": candidate["team"],
-                    "Дата матча (Сравнение)": candidate["date"],
-                    "Стабильность матча (Сравнение)": (
-                        f"{candidate.get('match_stability', 100.0)}%"
-                    ),
-                    "Тренд (Сравнение)": (
-                        f"{candidate.get('trend_delta', 0.0):+.1f}%"
-                    ),
-                    "Место в ТОП-3": rank,
-                    "Соответствие (%)": total_pct,
-                    "Карты (%)": hm_pct,
-                    "Статистика (%)": stat_pct,
-                })
 
-        # Четвёртый раскрытый раздел: итоговый сводный рейтинг по серии
-        # из 3 матчей. Для каждого кандидата (сгруппированного по имени
-        # команды) берётся лучший итоговый балл в каждом из 3 матчей
-        # основной команды, затем эти 3 балла усредняются.
+        # ------------------------------------------------------------------
+        # Итоговый сводный рейтинг: конкретные матчи кандидатов,
+        # совпавшие хотя бы с одним матчем основной команды выше порога.
+        # ------------------------------------------------------------------
         main_stats_raws = [
             (match.get("sig") or {}).get("raw_info", {}) or {}
             for match in self.main_block.matches_data[:3]
@@ -858,15 +869,15 @@ class FootballTacticsApp:
         ]
         if main_stats_raws:
             m_poss = (
-                sum(r.get("poss", 0) or 0 for r in main_stats_raws)
+                sum(r.get("poss") or 0 for r in main_stats_raws)
                 / len(main_stats_raws)
             )
             m_shots = (
-                sum(r.get("shots", 0) or 0 for r in main_stats_raws)
+                sum(r.get("shots") or 0 for r in main_stats_raws)
                 / len(main_stats_raws)
             )
             m_line = (
-                sum(r.get("avg_x", 0) or 0 for r in main_stats_raws)
+                sum(r.get("avg_x") or 0 for r in main_stats_raws)
                 / len(main_stats_raws)
             )
         else:
@@ -874,9 +885,9 @@ class FootballTacticsApp:
             m_shots = 0.0
             m_line = 0.0
         main_summary_text = (
-            f"Осн: Вл:{m_poss:.0f}%|"
-            f"Уд:{m_shots:.0f}|"
-            f"Л:{m_line:.1f}м"
+            f"Осн: Владение:{m_poss:.0f}%|"
+            f"Удары:{m_shots:.0f}|"
+            f"Линия:{m_line:.1f}м"
         )
 
         parent_sum = self.res_tree.insert(
@@ -884,9 +895,9 @@ class FootballTacticsApp:
             tk.END,
             open=True,
             values=(
-                "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
+                "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ (матчи выше порога)",
                 "Все 3 матча",
-                "— Среднее по серии —",
+                "— Совпадения выше порога —",
                 main_summary_text,
                 "",
                 "",
@@ -894,199 +905,91 @@ class FootballTacticsApp:
             ),
         )
         self.export_rows.append({
-            "Основная команда": "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
+            "Основная команда": (
+                "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ (матчи выше порога)"
+            ),
             "Дата матча (Основная)": "Все 3 матча",
             "Стабильность матча (Основная)": (
                 f"{self.main_block.stability_score}%"
             ),
             "Тренд (Основная)": "",
-            "Команда сравнения": "— Среднее по серии —",
+            "Команда сравнения": "— Совпадения выше порога —",
             "Дата матча (Сравнение)": main_summary_text,
             "Стабильность матча (Сравнение)": "",
             "Тренд (Сравнение)": "",
-            "Место в ТОП-3": "—",
+            "Ранг совпадения": "—",
             "Соответствие (%)": "",
             "Карты (%)": "",
             "Статистика (%)": "",
         })
 
-        # Группировка кандидатов по имени команды.
-        candidate_groups = {}
-        for blk in self.cand_blocks:
-            cand_name = blk.team_name
-            if not cand_name:
-                continue
-            cand_matches = [
-                m for m in blk.matches_data if m.get("sig") is not None
-            ]
-            if not cand_matches:
-                continue
-            if cand_name not in candidate_groups:
-                candidate_groups[cand_name] = {
-                    "matches": list(cand_matches),
-                    "stability": blk.stability_score,
-                }
-            else:
-                candidate_groups[cand_name]["matches"].extend(cand_matches)
+        sorted_summary = sorted(
+            summary_entries.values(),
+            key=lambda entry: max(m[1] for m in entry["matches"]),
+            reverse=True,
+        )
 
-        summary_list = []
-        for cand_name, group in candidate_groups.items():
-            cand_matches = group["matches"]
-            best_totals = []
-            best_hms = []
-            best_stats = []
-            best_match_for_candidate = None
-            best_total_for_candidate = -1.0
-            for main_match in self.main_block.matches_data[:3]:
-                best_total = None
-                best_hm = 0.0
-                best_stat = 0.0
-                best_cand_match_for_main = None
-                for cand_match in cand_matches:
-                    total_pct, hm_pct, stat_pct = compute_similarity_details(
-                        main_match["sig"],
-                        cand_match["sig"],
-                        main_match.get("match_stability", 100.0),
-                        cand_match.get("match_stability", 100.0),
-                        main_match.get("trend_delta", 0.0),
-                        cand_match.get("trend_delta", 0.0),
-                    )
-                    if best_total is None or total_pct > best_total:
-                        best_total = total_pct
-                        best_hm = hm_pct
-                        best_stat = stat_pct
-                        best_cand_match_for_main = cand_match
-                if best_total is not None:
-                    best_totals.append(best_total)
-                    best_hms.append(best_hm)
-                    best_stats.append(best_stat)
-                    if best_total > best_total_for_candidate:
-                        best_total_for_candidate = best_total
-                        best_match_for_candidate = best_cand_match_for_main
-            if not best_totals:
-                continue
-            n = len(best_totals)
-            avg_total = sum(best_totals) / n
-            avg_hm = sum(best_hms) / n
-            avg_stat = sum(best_stats) / n
-
-            cand_stats_raws = [
-                (match.get("sig") or {}).get("raw_info", {}) or {}
-                for match in cand_matches
-                if match.get("sig") is not None
-            ]
-            if cand_stats_raws:
-                avg_poss = (
-                    sum(r.get("poss", 0) or 0 for r in cand_stats_raws)
-                    / len(cand_stats_raws)
+        if sorted_summary:
+            for entry in sorted_summary:
+                candidate = entry["candidate"]
+                cand_matches_info = " | ".join(
+                    f"М{m[0]}: {m[1]:.1f}%"
+                    for m in sorted(entry["matches"], key=lambda x: x[0])
                 )
-                avg_shots = (
-                    sum(r.get("shots", 0) or 0 for r in cand_stats_raws)
-                    / len(cand_stats_raws)
+                best_match = max(entry["matches"], key=lambda x: x[1])
+                cand_raw = (candidate.get("sig") or {}).get(
+                    "raw_info", {}
+                ) or {}
+                cand_stats_text = self._format_stats(cand_raw)
+                cand_stability = candidate.get("match_stability", 100.0)
+
+                self.res_tree.insert(
+                    parent_sum,
+                    tk.END,
+                    values=(
+                        f"   ↳ {candidate['team']}",
+                        candidate["date"],
+                        f"Совпадения: {cand_matches_info}",
+                        cand_stats_text,
+                        f"{best_match[2]}%",
+                        f"{best_match[3]}%",
+                        f"{cand_stability:.1f}%",
+                    ),
                 )
-                avg_line = (
-                    sum(r.get("avg_x", 0) or 0 for r in cand_stats_raws)
-                    / len(cand_stats_raws)
-                )
-            else:
-                avg_poss = 0.0
-                avg_shots = 0.0
-                avg_line = 0.0
-
-            summary_list.append({
-                "name": cand_name,
-                "avg_total": avg_total,
-                "avg_hm": avg_hm,
-                "avg_stat": avg_stat,
-                "stability": group["stability"],
-                "avg_poss": avg_poss,
-                "avg_shots": avg_shots,
-                "avg_line": avg_line,
-                "best_match": best_match_for_candidate,
-            })
-
-        summary_list.sort(key=lambda x: x["avg_total"], reverse=True)
-
-        # Взаимная стабильность лучших матчей ТОП-3 кандидатов.
-        top3_for_cross = summary_list[:3]
-        cross_sigs = [
-            item["best_match"]["sig"]
-            for item in top3_for_cross
-            if item.get("best_match")
-            and item["best_match"].get("sig") is not None
-        ]
-        if len(cross_sigs) >= 3:
-            cross_stab = compute_series_stability(cross_sigs[:3])
+                self.export_rows.append({
+                    "Основная команда": "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
+                    "Дата матча (Основная)": candidate["date"],
+                    "Стабильность матча (Основная)": (
+                        f"{self.main_block.stability_score}%"
+                    ),
+                    "Тренд (Основная)": "",
+                    "Команда сравнения": candidate["team"],
+                    "Дата матча (Сравнение)": cand_matches_info,
+                    "Стабильность матча (Сравнение)": (
+                        f"{cand_stability:.1f}%"
+                    ),
+                    "Тренд (Сравнение)": "",
+                    "Ранг совпадения": (
+                        f"Совпадений: {len(entry['matches'])}/3"
+                    ),
+                    "Соответствие (%)": round(best_match[1], 1),
+                    "Карты (%)": round(best_match[2], 1),
+                    "Статистика (%)": round(best_match[3], 1),
+                })
         else:
-            cross_stab = 0.0
-
-        for rank, cand in enumerate(summary_list, 1):
-            cand_series_stab = cand["stability"]
-            cand_stats_text = (
-                f"Вл:{cand['avg_poss']:.0f}%|"
-                f"Уд:{cand['avg_shots']:.0f}|"
-                f"Л:{cand['avg_line']:.1f}м"
-            )
             self.res_tree.insert(
                 parent_sum,
                 tk.END,
                 values=(
-                    f"   ↳ #{rank}: Сводный {cand['avg_total']:.1f}%",
-                    "3 матча",
-                    cand["name"],
-                    cand_stats_text,
-                    f"{cand['avg_hm']:.1f}%",
-                    f"{cand['avg_stat']:.1f}%",
-                    f"{cand_series_stab:.1f}%",
+                    f"   Нет матчей кандидатов выше порога {threshold:.0f}%",
+                    "—",
+                    "—",
+                    "—",
+                    "—",
+                    "—",
+                    "—",
                 ),
             )
-            self.export_rows.append({
-                "Основная команда": "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ",
-                "Дата матча (Основная)": "Все 3 матча",
-                "Стабильность матча (Основная)": (
-                    f"{self.main_block.stability_score}%"
-                ),
-                "Тренд (Основная)": "",
-                "Команда сравнения": cand["name"],
-                "Дата матча (Сравнение)": cand_stats_text,
-                "Стабильность матча (Сравнение)": (
-                    f"{cand_series_stab:.1f}%"
-                ),
-                "Тренд (Сравнение)": "",
-                "Место в ТОП-3": rank,
-                "Соответствие (%)": round(cand["avg_total"], 1),
-                "Карты (%)": round(cand["avg_hm"], 1),
-                "Статистика (%)": round(cand["avg_stat"], 1),
-            })
-
-        # Информационная строка проверки взаимной схожести ТОП-3.
-        self.res_tree.insert(
-            parent_sum,
-            tk.END,
-            values=(
-                "   ⚡ Взаимная схожесть ТОП-3",
-                "Проверка",
-                "Согласованность лидеров",
-                "между собой",
-                "",
-                "",
-                f"{cross_stab:.1f}%",
-            ),
-        )
-        self.export_rows.append({
-            "Основная команда": "   ⚡ Взаимная схожесть ТОП-3",
-            "Дата матча (Основная)": "Проверка",
-            "Стабильность матча (Основная)": "",
-            "Тренд (Основная)": "",
-            "Команда сравнения": "Согласованность лидеров",
-            "Дата матча (Сравнение)": "между собой",
-            "Стабильность матча (Сравнение)": f"{cross_stab:.1f}%",
-            "Тренд (Сравнение)": "",
-            "Место в ТОП-3": "—",
-            "Соответствие (%)": "",
-            "Карты (%)": "",
-            "Статистика (%)": "",
-        })
 
         # Справочные строки по высоте линии обороны.
         for memo_text in (
@@ -1103,7 +1006,7 @@ class FootballTacticsApp:
                 "Дата матча (Сравнение)": "",
                 "Стабильность матча (Сравнение)": "",
                 "Тренд (Сравнение)": "",
-                "Место в ТОП-3": "",
+                "Ранг совпадения": "",
                 "Соответствие (%)": "",
                 "Карты (%)": "",
                 "Статистика (%)": "",
@@ -1111,71 +1014,9 @@ class FootballTacticsApp:
 
         self.btn_export.config(state=tk.NORMAL)
         self.status_var.set(
-            "Сравнение завершено. Выведены ТОП-3 для каждого матча "
-            "и итоговый сводный рейтинг."
+            f"Сравнение завершено. Показаны совпадения выше порога "
+            f"{threshold:.0f}% по каждому матчу и в сводном рейтинге."
         )
-
-    def _draw_match_overlay(self, main_match, candidate, percentage):
-        self._draw_empty_pitch(
-            f"{main_match['team']} ({main_match['date']}) vs "
-            f"{candidate['team']} ({candidate['date']}) | {percentage}%"
-        )
-        for df, cmap, filled in (
-            (main_match["df"], "Reds", True),
-            (candidate["df"], "Blues", False),
-        ):
-            if df.empty:
-                continue
-            heat, x_edges, y_edges = np.histogram2d(
-                df["field_x"],
-                df["field_y"],
-                bins=[24, 16],
-                range=[[0, 105], [0, 68]],
-            )
-            if not np.any(heat):
-                continue
-            if filled:
-                self.ax.imshow(
-                    np.ma.masked_where(heat.T <= 0, heat.T),
-                    origin="lower",
-                    extent=[
-                        x_edges[0],
-                        x_edges[-1],
-                        y_edges[0],
-                        y_edges[-1],
-                    ],
-                    cmap=cmap,
-                    alpha=0.55,
-                    aspect="auto",
-                    interpolation="bilinear",
-                )
-            elif np.count_nonzero(heat) > 1 and heat.max() > heat.min():
-                x_centers = (x_edges[:-1] + x_edges[1:]) / 2
-                y_centers = (y_edges[:-1] + y_edges[1:]) / 2
-                levels = np.unique(
-                    np.percentile(heat[heat > 0], [50, 75, 90])
-                )
-                levels = levels[
-                    (levels > 0) & (levels < heat.max())
-                ]
-                if not len(levels):
-                    levels = None
-                self.ax.contour(
-                    x_centers,
-                    y_centers,
-                    heat.T,
-                    levels=levels,
-                    cmap=cmap,
-                    linewidths=1.5,
-                )
-            else:
-                y_index, x_index = np.argwhere(heat > 0)[0]
-                self.ax.scatter(
-                    (x_edges[x_index] + x_edges[x_index + 1]) / 2,
-                    (y_edges[y_index] + y_edges[y_index + 1]) / 2,
-                    color="blue",
-                    s=30,
-                )
 
     def export_results(self):
         if not self.export_rows:
@@ -1211,9 +1052,6 @@ class FootballTacticsApp:
         output_dir = os.path.dirname(xlsx_path) or "."
         stem = os.path.splitext(os.path.basename(xlsx_path))[0]
         csv_path = os.path.join(output_dir, f"{stem}.csv")
-        png_path = os.path.join(
-            output_dir, f"Heatmap_{safe_team}_{safe_date}.png"
-        )
 
         # Excel 2003: родная кодировка русского Windows (cp1251).
         df_out.to_csv(
@@ -1223,17 +1061,12 @@ class FootballTacticsApp:
             encoding="cp1251",
             errors="replace",
         )
-        if self.pair_lookup:
-            first_pair = next(iter(self.pair_lookup.values()))
-            self._draw_match_overlay(*first_pair)
-            self.fig.savefig(png_path, dpi=160)
 
         messagebox.showinfo(
             "Сохранено",
             "Сохранены файлы:\n"
             f"{xlsx_path}\n"
-            f"{csv_path}\n"
-            f"{png_path}",
+            f"{csv_path}",
         )
 
     def reset_all(self):
@@ -1243,13 +1076,9 @@ class FootballTacticsApp:
         for item in self.res_tree.get_children():
             self.res_tree.delete(item)
         self.export_rows = []
-        self.pair_lookup = {}
         self.btn_export.config(state=tk.DISABLED)
-        self._draw_empty_pitch(
-            "Выберите подстроку для просмотра тепловой карты"
-        )
         self.status_var.set(
-            "Все карточки, результаты и график очищены."
+            "Все карточки, результаты и таблица очищены."
         )
 
 
