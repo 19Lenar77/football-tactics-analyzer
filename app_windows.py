@@ -19,6 +19,43 @@ import pandas as pd
 SIMILARITY_THRESHOLD = 70.0
 
 
+def _to_float(value, default=0.0):
+    """Безопасное преобразование строки в float (с заменой запятой)."""
+    if value is None:
+        return default
+    s = str(value).replace(",", ".").strip()
+    if not s or s == "—":
+        return default
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_float_opt(value):
+    """Преобразование в float или None, если значение пустое/нечисловое."""
+    if value is None:
+        return None
+    s = str(value).replace(",", ".").strip()
+    if not s or s == "—":
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _first_number(value):
+    """Извлекает первое число из строки (например, '85.0% (+1.0%)' -> 85.0)."""
+    m = re.search(r"[-+]?\d+(?:[.,]\d+)?", str(value))
+    if not m:
+        return None
+    try:
+        return float(m.group(0).replace(",", "."))
+    except ValueError:
+        return None
+
+
 class TeamBlockWidget(tk.LabelFrame):
 
     def __init__(self, parent, title, accent_color, status_callback, slot_id):
@@ -1197,108 +1234,36 @@ class FootballTacticsApp:
         )
 
     # ------------------------------------------------------------------
-    # Сравнение двух сохранённых отчётов CSV (Команда А vs Команда Б).
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _detect_csv_encoding(path):
-        with open(path, "rb") as raw_file:
-            raw = raw_file.read()
-        if raw.startswith(b"\xef\xbb\xbf"):
-            return "utf-8-sig"
-        try:
-            raw.decode("utf-8")
-            return "utf-8"
-        except UnicodeDecodeError:
-            return "cp1251"
-
-    @staticmethod
-    def _line_style(line_m):
-        try:
-            line_val = float(line_m)
-        except (TypeError, ValueError):
-            return "—"
-        if line_val <= 0:
-            return "—"
-        if line_val < 48:
-            return "Низкий блок, контратаки"
-        if line_val <= 54:
-            return "Сбалансированная игра"
-        return "Высокий прессинг"
-
-    @staticmethod
-    def _style_narrative(line_m):
-        """Короткая нарративная характеристика стиля по линии обороны."""
-        try:
-            val = float(line_m)
-        except (TypeError, ValueError):
-            return "неизвестно"
-        if val <= 0:
-            return "неизвестно"
-        if val < 48:
-            return "низкий блок и контратаки"
-        if val <= 54:
-            return "сбалансированная игра"
-        return "высокий прессинг и активная игра на чужой половине"
-
-    # ------------------------------------------------------------------
-    # Парсер CSV-отчёта TOP3_*.csv.
-    #
-    # Извлекает:
-    #   - точные данные по каждому из 3 матчей основной команды (М1..М3):
-    #     дату, владение, удары, линию, стабильность, тренд,
-    #     список всех совпавших матчей кандидатов;
-    #   - полный расклад по итоговым командам-аналогам из блока
-    #     «ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ»: команда, дата, привязка к М1..М3,
-    #     кратность, статистика, проценты, стабильность;
-    #   - общие средние показатели команды за 3 матча.
+    # Парсер CSV-отчёта TOP3_*.csv (чтение строго по индексам столбцов).
     # ------------------------------------------------------------------
     def _parse_report_csv(self, path):
-        encoding = self._detect_csv_encoding(path)
-        try:
-            df = pd.read_csv(
-                path,
-                sep=";",
-                encoding=encoding,
-                dtype=str,
-                keep_default_na=False,
-            )
-        except Exception:
-            # Повторная попытка с альтернативной кодировкой.
-            for alt_enc in ("cp1251", "utf-8-sig", "utf-8"):
-                if alt_enc == encoding:
-                    continue
-                try:
-                    df = pd.read_csv(
-                        path,
-                        sep=";",
-                        encoding=alt_enc,
-                        dtype=str,
-                        keep_default_na=False,
-                    )
-                    break
-                except Exception:
-                    continue
-            else:
-                raise
-
-        required = [
-            "Основная команда",
-            "Дата матча (Основная)",
-            "Команда сравнения",
-            "Дата матча (Сравнение)",
-        ]
-        missing = [c for c in required if c not in df.columns]
-        if missing:
+        encodings = ("cp1251", "utf-8-sig", "utf-8")
+        df = None
+        last_error = None
+        for enc in encodings:
+            try:
+                df = pd.read_csv(
+                    path,
+                    sep=";",
+                    encoding=enc,
+                    dtype=str,
+                    keep_default_na=False,
+                )
+                break
+            except Exception as err:
+                last_error = err
+                continue
+        if df is None:
             raise ValueError(
-                f"CSV «{os.path.basename(path)}»: отсутствуют колонки "
-                f"{', '.join(missing)}."
+                f"Не удалось прочитать CSV «{os.path.basename(path)}»: "
+                f"{last_error}"
             )
 
         report = {
             "team": "",
             "file": os.path.basename(path),
-            "matches": {},   # {1: {...}, 2: {...}, 3: {...}}
-            "analogs": [],   # список аналогов из итогового рейтинга
+            "matches": {},
+            "analogs": [],
             "avg_poss": 0.0,
             "avg_shots": 0.0,
             "avg_line": 0.0,
@@ -1306,703 +1271,70 @@ class FootballTacticsApp:
             "total_matches_above": 0,
         }
 
-        current_match_num = None
+        def cell(vals, idx):
+            return vals[idx].strip() if idx < len(vals) else ""
+
+        current_match_num = 0
         in_summary = False
 
         for _, row in df.iterrows():
-            main_col = str(row.get("Основная команда", "")).strip()
-            comp_col = str(row.get("Команда сравнения", "")).strip()
-            date_main = str(row.get("Дата матча (Основная)", "")).strip()
-            date_comp = str(row.get("Дата матча (Сравнение)", "")).strip()
-
-            if not main_col and not comp_col:
+            vals = [str(x).strip() for x in row.tolist()]
+            if not any(vals):
                 continue
-            if main_col.startswith("СПРАВКА"):
+            c0 = cell(vals, 0)
+            c1 = cell(vals, 1)
+            c2 = cell(vals, 2)
+            c3 = cell(vals, 3)
+            c4 = cell(vals, 4)
+            c5 = cell(vals, 5)
+            c6 = cell(vals, 6)
+            c7 = cell(vals, 7)
+            c8 = cell(vals, 8)
+            c9 = cell(vals, 9)
+            c10 = cell(vals, 10)
+            c11 = cell(vals, 11)
+            c12 = cell(vals, 12)
+            c13 = cell(vals, 13)
+            c14 = cell(vals, 14)
+
+            if c0.startswith("СПРАВКА"):
                 continue
 
-            # ----------------------------------------------------------
-            # Итоговый рейтинг (родительская строка блока).
-            # ----------------------------------------------------------
-            if main_col.startswith("🏆") and date_main == "Все 3 матча":
+            # Родительская строка итогового рейтинга.
+            if "ИТОГОВЫЙ" in c0 and c1 == "Все 3 матча":
                 in_summary = True
-                report["overall_stability"] = str(
-                    row.get("Стабильность матча (Основная)", "")
-                ).strip()
-
-                # Средние показатели основной команды лежат в date_comp:
-                # формат «Осн: Владение:55%|Удары:12|Линия:52.3м»
-                m = re.search(r"Владение:\s*([\d.,]+)\s*%", date_comp)
+                report["overall_stability"] = c2
+                m = re.search(r"Владение:\s*([\d.,]+)\s*%", c5)
                 if m:
-                    try:
-                        report["avg_poss"] = float(
-                            m.group(1).replace(",", ".")
-                        )
-                    except ValueError:
-                        pass
-                m = re.search(r"Удары:\s*([\d.,]+)", date_comp)
+                    report["avg_poss"] = _to_float(m.group(1), 0.0)
+                m = re.search(r"Удары:\s*([\d.,]+)", c5)
                 if m:
-                    try:
-                        report["avg_shots"] = float(
-                            m.group(1).replace(",", ".")
-                        )
-                    except ValueError:
-                        pass
-                m = re.search(r"Линия:\s*([\d.,]+)", date_comp)
+                    report["avg_shots"] = _to_float(m.group(1), 0.0)
+                m = re.search(r"Линия:\s*([\d.,]+)", c5)
                 if m:
-                    try:
-                        report["avg_line"] = float(
-                            m.group(1).replace(",", ".")
-                        )
-                    except ValueError:
-                        pass
+                    report["avg_line"] = _to_float(m.group(1), 0.0)
                 continue
 
-            # ----------------------------------------------------------
-            # Итоговый рейтинг (дочерние строки — команды-аналоги).
-            # ----------------------------------------------------------
-            if main_col.startswith("🏆") and in_summary:
-                analog_team = comp_col
+            # Дочерние строки итогового рейтинга (аналоги).
+            if "ИТОГОВЫЙ" in c0 and in_summary and c1 != "Все 3 матча":
+                analog_team = c4
                 if not analog_team or analog_team == "—":
                     continue
-                if "Совпадения выше порога" in analog_team:
-                    continue
-
                 matches_map = {}
-                for mm in re.finditer(
-                    r"М(\d+):\s*([\d.,]+)\s*%", date_comp
-                ):
-                    try:
-                        matches_map[int(mm.group(1))] = float(
-                            mm.group(2).replace(",", ".")
-                        )
-                    except ValueError:
-                        pass
-
+                for mm in re.finditer(r"М(\d+):\s*([\d.,]+)\s*%", c5):
+                    matches_map[int(mm.group(1))] = _to_float(
+                        mm.group(2), 0.0
+                    )
                 match_count = 0
-                rank_col = str(row.get("Ранг совпадения", ""))
-                mm = re.search(r"Совпадений:\s*(\d+)/", rank_col)
+                mm = re.search(r"Совпадений:\s*(\d+)/", c8)
                 if mm:
                     match_count = int(mm.group(1))
-
-                try:
-                    total_pct = float(
-                        str(
-                            row.get("Соответствие (%)", "0")
-                        ).replace(",", ".")
-                    )
-                except ValueError:
-                    total_pct = 0.0
-                try:
-                    hm_pct = float(
-                        str(row.get("Карты (%)", "0")).replace(",", ".")
-                    )
-                except ValueError:
-                    hm_pct = 0.0
-                try:
-                    stat_pct = float(
-                        str(
-                            row.get("Статистика (%)", "0")
-                        ).replace(",", ".")
-                    )
-                except ValueError:
-                    stat_pct = 0.0
-
-                stability_str = str(
-                    row.get("Стабильность матча (Сравнение)", "")
-                ).strip()
-
-                # Статистика аналога (требует обновлённого CSV).
-                try:
-                    a_poss = float(
-                        str(
-                            row.get("Аналог Владение (%)", "")
-                        ).replace(",", ".")
-                        or 0
-                    )
-                except ValueError:
-                    a_poss = 0.0
-                try:
-                    a_shots = float(
-                        str(row.get("Аналог Удары", "")).replace(",", ".")
-                        or 0
-                    )
-                except ValueError:
-                    a_shots = 0.0
-                try:
-                    a_line = float(
-                        str(
-                            row.get("Аналог Линия (м)", "")
-                        ).replace(",", ".")
-                        or 0
-                    )
-                except ValueError:
-                    a_line = 0.0
-
+                total_pct = _to_float(c9, 0.0)
+                hm_pct = _to_float(c10, 0.0)
+                stat_pct = _to_float(c11, 0.0)
+                stability = c6
+                poss = _to_float_opt(c12)
+                shots = _to_float_opt(c13)
+                line = _to_float_opt(c14)
                 report["analogs"].append({
-                    "team": analog_team,
-                    "date": date_main,
-                    "matches_map": matches_map,
-                    "match_count": match_count,
-                    "total_pct": total_pct,
-                    "hm_pct": hm_pct,
-                    "stat_pct": stat_pct,
-                    "stability": stability_str,
-                    "poss": a_poss,
-                    "shots": a_shots,
-                    "line": a_line,
-                })
-                report["total_matches_above"] += match_count
-                continue
-
-            # ----------------------------------------------------------
-            # Родительская строка матча основной команды (М1 / М2 / М3).
-            # Формат main_col: «Название (Матч N)».
-            # Формат comp_col: «Владение:X% | Удары:Y | Линия:Zм».
-            # ----------------------------------------------------------
-            m = re.match(r"^(.*?)\s*\(Матч\s*(\d+)\)\s*$", main_col)
-            if m and "Владение:" in comp_col:
-                current_match_num = int(m.group(2))
-                if not report["team"]:
-                    report["team"] = m.group(1).strip()
-
-                poss = 0.0
-                shots = 0.0
-                line = 0.0
-                mm = re.search(r"Владение:\s*([\d.,]+)\s*%", comp_col)
-                if mm:
-                    try:
-                        poss = float(mm.group(1).replace(",", "."))
-                    except ValueError:
-                        pass
-                mm = re.search(r"Удары:\s*([\d.,]+)", comp_col)
-                if mm:
-                    try:
-                        shots = float(mm.group(1).replace(",", "."))
-                    except ValueError:
-                        pass
-                mm = re.search(r"Линия:\s*([\d.,]+)", comp_col)
-                if mm:
-                    try:
-                        line = float(mm.group(1).replace(",", "."))
-                    except ValueError:
-                        pass
-
-                stability_str = str(
-                    row.get("Стабильность матча (Основная)", "")
-                ).strip()
-                trend_str = str(
-                    row.get("Тренд (Основная)", "")
-                ).strip()
-
-                report["matches"][current_match_num] = {
-                    "date": date_main,
-                    "poss": poss,
-                    "shots": shots,
-                    "line": line,
-                    "stability": stability_str,
-                    "trend": trend_str,
-                    "candidates": [],
-                }
-                continue
-
-            # ----------------------------------------------------------
-            # Дочерняя строка — кандидат, совпавший с текущим матчем.
-            # Формат main_col: «↳ #N: XX.X%».
-            # ----------------------------------------------------------
-            if main_col.startswith("↳") and current_match_num is not None:
-                rank = 0
-                total_pct = 0.0
-                mm = re.match(
-                    r"↳\s*#(\d+):\s*([\d.,]+)\s*%", main_col
-                )
-                if mm:
-                    rank = int(mm.group(1))
-                    try:
-                        total_pct = float(
-                            mm.group(2).replace(",", ".")
-                        )
-                    except ValueError:
-                        total_pct = 0.0
-
-                try:
-                    hm_pct = float(
-                        str(row.get("Карты (%)", "0")).replace(",", ".")
-                    )
-                except ValueError:
-                    hm_pct = 0.0
-                try:
-                    stat_pct = float(
-                        str(
-                            row.get("Статистика (%)", "0")
-                        ).replace(",", ".")
-                    )
-                except ValueError:
-                    stat_pct = 0.0
-
-                cand_team = comp_col
-                cand_date = date_comp
-                cand_stability = str(
-                    row.get("Стабильность матча (Сравнение)", "")
-                ).strip()
-                cand_trend = str(
-                    row.get("Тренд (Сравнение)", "")
-                ).strip()
-
-                if current_match_num in report["matches"]:
-                    report["matches"][current_match_num][
-                        "candidates"
-                    ].append({
-                        "rank": rank,
-                        "total_pct": total_pct,
-                        "hm_pct": hm_pct,
-                        "stat_pct": stat_pct,
-                        "team": cand_team,
-                        "date": cand_date,
-                        "stability": cand_stability,
-                        "trend": cand_trend,
-                    })
-                continue
-
-        # Если по каким-то причинам средние не заполнены — считаем сами.
-        if report["matches"]:
-            matches_list = list(report["matches"].values())
-            if report["avg_poss"] == 0:
-                report["avg_poss"] = sum(
-                    m["poss"] for m in matches_list
-                ) / len(matches_list)
-            if report["avg_shots"] == 0:
-                report["avg_shots"] = sum(
-                    m["shots"] for m in matches_list
-                ) / len(matches_list)
-            if report["avg_line"] == 0:
-                report["avg_line"] = sum(
-                    m["line"] for m in matches_list
-                ) / len(matches_list)
-
-        return report
-
-    def compare_two_reports(self):
-        file_a = filedialog.askopenfilename(
-            title="Выберите CSV-отчёт Команды А (TOP3_*.csv)",
-            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
-        )
-        if not file_a:
-            return
-        file_b = filedialog.askopenfilename(
-            title="Выберите CSV-отчёт Команды Б (TOP3_*.csv)",
-            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
-        )
-        if not file_b:
-            return
-        try:
-            data_a = self._parse_report_csv(file_a)
-            data_b = self._parse_report_csv(file_b)
-        except Exception as error:
-            messagebox.showerror(
-                "Ошибка чтения отчётов",
-                f"Не удалось прочитать CSV:\n{error}",
-            )
-            return
-        self._show_comparison_window(data_a, data_b)
-
-    # ------------------------------------------------------------------
-    # Окно сравнения: 4 блока.
-    # ------------------------------------------------------------------
-    def _show_comparison_window(self, data_a, data_b):
-        win = tk.Toplevel(self.root)
-        win.title(f"Сравнение: {data_a['team']} vs {data_b['team']}")
-        win.geometry("1300x780")
-        win.configure(bg="#18191c")
-
-        header = tk.Frame(win, bg="#202225", pady=8, padx=12)
-        header.pack(fill=tk.X)
-        tk.Label(
-            header,
-            text="⚖ СРАВНЕНИЕ ДВУХ ОТЧЁТОВ",
-            bg="#202225",
-            fg="white",
-            font=("Arial", 12, "bold"),
-        ).pack(side=tk.LEFT)
-        tk.Label(
-            header,
-            text=(
-                f"Команда А: {data_a['team']}   |   "
-                f"Команда Б: {data_b['team']}"
-            ),
-            bg="#202225",
-            fg="#faa61a",
-            font=("Arial", 10, "bold"),
-        ).pack(side=tk.RIGHT)
-
-        toolbar = tk.Frame(win, bg="#202225", padx=12, pady=4)
-        toolbar.pack(fill=tk.X)
-
-        table_frame = tk.Frame(win, bg="#282b30")
-        table_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-        columns = ("metric", "team_a", "team_b")
-        tree = ttk.Treeview(
-            table_frame, columns=columns, show="headings", height=25
-        )
-        tree.heading("metric", text="Показатель / Блок")
-        tree.heading("team_a", text=f"Команда А: {data_a['team']}")
-        tree.heading("team_b", text=f"Команда Б: {data_b['team']}")
-        tree.column("metric", width=260, anchor="w")
-        tree.column("team_a", width=480, anchor="w")
-        tree.column("team_b", width=480, anchor="w")
-
-        vscroll = ttk.Scrollbar(
-            table_frame, orient="vertical", command=tree.yview
-        )
-        tree.configure(yscrollcommand=vscroll.set)
-        vscroll.pack(side=tk.RIGHT, fill=tk.Y)
-        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        rows_for_export = []
-
-        def add_section(title):
-            sid = tree.insert("", tk.END, open=True, values=(title, "", ""))
-            rows_for_export.append({
-                "metric": title,
-                "team_a": "",
-                "team_b": "",
-            })
-            return sid
-
-        def add_row(parent, metric, a_val, b_val):
-            tree.insert(parent, tk.END, values=(metric, a_val, b_val))
-            rows_for_export.append({
-                "metric": metric,
-                "team_a": a_val,
-                "team_b": b_val,
-            })
-
-        # ==================================================================
-        # БЛОК 1. ПОМАТЧЕВЫЙ ПРОФИЛЬ (М1, М2, М3) — парное сравнение.
-        # ==================================================================
-        block1 = add_section(
-            "БЛОК 1. ПОМАТЧЕВЫЙ ПРОФИЛЬ (М1 vs М1, М2 vs М2, М3 vs М3)"
-        )
-
-        def fmt_match(m):
-            if not m:
-                return "—"
-            return (
-                f"Дата: {m['date'] or '—'} | "
-                f"Владение: {m['poss']:.1f}% | "
-                f"Удары: {m['shots']:.0f} | "
-                f"Линия: {m['line']:.1f}м | "
-                f"Стабильность: {m['stability'] or '—'} | "
-                f"Тренд: {m['trend'] or '—'}"
-            )
-
-        def fmt_delta(ma, mb):
-            if not ma or not mb:
-                return "—"
-            return (
-                f"Δ Владение: {ma['poss'] - mb['poss']:+.1f}% | "
-                f"Δ Удары: {ma['shots'] - mb['shots']:+.0f} | "
-                f"Δ Линия: {ma['line'] - mb['line']:+.1f}м"
-            )
-
-        for i in range(1, 4):
-            ma = data_a["matches"].get(i)
-            mb = data_b["matches"].get(i)
-            add_row(block1, f"М{i}", fmt_match(ma), fmt_match(mb))
-            add_row(block1, f"Δ М{i}", fmt_delta(ma, mb), "")
-
-        # ==================================================================
-        # БЛОК 2. ПОМАТЧЕВЫЙ РАСКЛАД ПО АНАЛОГАМ.
-        # ==================================================================
-        block2 = add_section(
-            "БЛОК 2. ПОМАТЧЕВЫЙ РАСКЛАД ПО ИТОГОВЫМ КОМАНДАМ-АНАЛОГАМ"
-        )
-
-        def fmt_analog_binding(an):
-            if not an["matches_map"]:
-                return "—"
-            parts = [
-                f"М{k}: {v:.1f}%"
-                for k, v in sorted(an["matches_map"].items())
-            ]
-            return (
-                f"{an['date'] or '—'} | "
-                f"{' | '.join(parts)} | "
-                f"Совп: {an['match_count']}/3"
-            )
-
-        def fmt_analog_stats(an):
-            return (
-                f"Владение: {an['poss']:.1f}% | "
-                f"Удары: {an['shots']:.0f} | "
-                f"Линия: {an['line']:.1f}м | "
-                f"Карты: {an['hm_pct']:.1f}% | "
-                f"Стат: {an['stat_pct']:.1f}% | "
-                f"Стаб: {an['stability'] or '—'}"
-            )
-
-        a_section = tree.insert(
-            block2,
-            tk.END,
-            open=True,
-            values=(f"▸ Команда А: {data_a['team']}", "", ""),
-        )
-        rows_for_export.append({
-            "metric": f"▸ Команда А: {data_a['team']}",
-            "team_a": "",
-            "team_b": "",
-        })
-        if data_a["analogs"]:
-            for i, an in enumerate(data_a["analogs"], 1):
-                add_row(
-                    a_section,
-                    f"Аналог {i}: {an['team']}",
-                    fmt_analog_binding(an),
-                    "",
-                )
-                add_row(
-                    a_section,
-                    f"   Статистика аналога {i}",
-                    fmt_analog_stats(an),
-                    "",
-                )
-        else:
-            add_row(a_section, "Аналоги не найдены", "", "")
-
-        b_section = tree.insert(
-            block2,
-            tk.END,
-            open=True,
-            values=(f"▸ Команда Б: {data_b['team']}", "", ""),
-        )
-        rows_for_export.append({
-            "metric": f"▸ Команда Б: {data_b['team']}",
-            "team_a": "",
-            "team_b": "",
-        })
-        if data_b["analogs"]:
-            for i, an in enumerate(data_b["analogs"], 1):
-                add_row(
-                    b_section,
-                    f"Аналог {i}: {an['team']}",
-                    "",
-                    fmt_analog_binding(an),
-                )
-                add_row(
-                    b_section,
-                    f"   Статистика аналога {i}",
-                    "",
-                    fmt_analog_stats(an),
-                )
-        else:
-            add_row(b_section, "Аналоги не найдены", "", "")
-
-        # ==================================================================
-        # БЛОК 3. ПЕРЕКРЁСТНЫЙ АНАЛИЗ СЦЕНАРИЕВ И ОБЩИХ АНАЛОГОВ.
-        # ==================================================================
-        block3 = add_section(
-            "БЛОК 3. ПЕРЕКРЁСТНЫЙ АНАЛИЗ СЦЕНАРИЕВ И ОБЩИХ АНАЛОГОВ"
-        )
-
-        def range_str(values):
-            if not values:
-                return "—"
-            return f"{min(values):.1f} – {max(values):.1f}"
-
-        a_poss_vals = [m["poss"] for m in data_a["matches"].values()]
-        b_poss_vals = [m["poss"] for m in data_b["matches"].values()]
-        a_shots_vals = [m["shots"] for m in data_a["matches"].values()]
-        b_shots_vals = [m["shots"] for m in data_b["matches"].values()]
-        a_line_vals = [m["line"] for m in data_a["matches"].values()]
-        b_line_vals = [m["line"] for m in data_b["matches"].values()]
-
-        add_row(
-            block3,
-            "Владение (мин–макс, %)",
-            range_str(a_poss_vals),
-            range_str(b_poss_vals),
-        )
-        add_row(
-            block3,
-            "Удары (мин–макс)",
-            range_str(a_shots_vals),
-            range_str(b_shots_vals),
-        )
-        add_row(
-            block3,
-            "Линия обороны (мин–макс, м)",
-            range_str(a_line_vals),
-            range_str(b_line_vals),
-        )
-
-        a_teams = {an["team"] for an in data_a["analogs"]}
-        b_teams = {an["team"] for an in data_b["analogs"]}
-        common = sorted(a_teams & b_teams)
-        add_row(
-            block3,
-            "Общие тактические аналоги",
-            ", ".join(common) if common else "—",
-            "",
-        )
-
-        style_a = self._style_narrative(data_a["avg_line"])
-        style_b = self._style_narrative(data_b["avg_line"])
-        add_row(
-            block3,
-            "Оценка взаимодействия стилей",
-            f"Команда А — {style_a}; Команда Б — {style_b}",
-            "",
-        )
-
-        # ==================================================================
-        # БЛОК 4. ИТОГОВЫЕ СВОДНЫЕ СРЕДНИЕ ПОКАЗАТЕЛИ.
-        # ==================================================================
-        block4 = add_section("БЛОК 4. ИТОГОВЫЕ СВОДНЫЕ СРЕДНИЕ")
-
-        add_row(
-            block4,
-            "Среднее владение (%)",
-            f"{data_a['avg_poss']:.1f}%",
-            f"{data_b['avg_poss']:.1f}%",
-        )
-        add_row(
-            block4,
-            "Средние удары",
-            f"{data_a['avg_shots']:.1f}",
-            f"{data_b['avg_shots']:.1f}",
-        )
-        add_row(
-            block4,
-            "Средняя линия обороны (м)",
-            f"{data_a['avg_line']:.1f} м",
-            f"{data_b['avg_line']:.1f} м",
-        )
-        add_row(
-            block4,
-            "Общая стабильность (%)",
-            data_a["overall_stability"] or "—",
-            data_b["overall_stability"] or "—",
-        )
-        add_row(
-            block4,
-            "Всего совпавших матчей-аналогов ≥70%",
-            str(data_a["total_matches_above"]),
-            str(data_b["total_matches_above"]),
-        )
-
-        # Кнопка сохранения.
-        def save_comparison():
-            self._save_comparison_excel(data_a, data_b, rows_for_export, win)
-
-        tk.Button(
-            toolbar,
-            text="💾 Сохранить сравнение в Excel и CSV",
-            bg="#3ba55c",
-            fg="white",
-            font=("Arial", 9, "bold"),
-            padx=12,
-            pady=6,
-            command=save_comparison,
-        ).pack(side=tk.LEFT)
-
-        memo = tk.Label(
-            win,
-            text=(
-                "Блок 1 — парное сравнение М1, М2, М3 (точные показатели + дельты). "
-                "Блок 2 — все аналоги из итогового рейтинга с привязкой к М1/М2/М3. "
-                "Блок 3 — разброс показателей, общие аналоги и оценка стилей. "
-                "Блок 4 — средние за 3 матча. "
-                "Примечание: статистика аналогов (Владение/Удары/Линия) доступна "
-                "только в CSV обновлённого формата."
-            ),
-            justify=tk.LEFT,
-            bg="#18191c",
-            fg="#b9bbbe",
-            font=("Arial", 8),
-            wraplength=1240,
-        )
-        memo.pack(fill=tk.X, padx=10, pady=(0, 4))
-
-        tk.Button(
-            win,
-            text="Закрыть",
-            bg="#4f545c",
-            fg="white",
-            command=win.destroy,
-        ).pack(pady=6)
-
-    def _save_comparison_excel(self, data_a, data_b, rows, parent):
-        safe_a = re.sub(
-            r'[<>:"/\\|?*]+', "_", data_a["team"]
-        ).strip(" .") or "TeamA"
-        safe_b = re.sub(
-            r'[<>:"/\\|?*]+', "_", data_b["team"]
-        ).strip(" .") or "TeamB"
-        base_name = f"Compare_{safe_a}_vs_{safe_b}"
-
-        xlsx_path = filedialog.asksaveasfilename(
-            parent=parent,
-            title="Сохранить сравнительный отчёт",
-            defaultextension=".xlsx",
-            initialfile=f"{base_name}.xlsx",
-            filetypes=[("Excel files", "*.xlsx")],
-        )
-        if not xlsx_path:
-            return
-
-        df = pd.DataFrame(
-            rows, columns=["metric", "team_a", "team_b"]
-        )
-        df.columns = [
-            "Показатель",
-            f"Команда А: {data_a['team']}",
-            f"Команда Б: {data_b['team']}",
-        ]
-
-        try:
-            df.to_excel(xlsx_path, index=False)
-        except ImportError as error:
-            messagebox.showerror(
-                "Не удалось сохранить Excel",
-                f"Для экспорта XLSX нужен openpyxl: {error}",
-                parent=parent,
-            )
-            return
-
-        output_dir = os.path.dirname(xlsx_path) or "."
-        stem = os.path.splitext(os.path.basename(xlsx_path))[0]
-        csv_path = os.path.join(output_dir, f"{stem}.csv")
-
-        df.to_csv(
-            csv_path,
-            index=False,
-            sep=";",
-            encoding="cp1251",
-            errors="replace",
-        )
-
-        messagebox.showinfo(
-            "Сохранено",
-            "Сохранены файлы:\n"
-            f"{xlsx_path}\n"
-            f"{csv_path}",
-            parent=parent,
-        )
-
-    def reset_all(self):
-        self.main_block.clear_all()
-        for block in self.cand_blocks:
-            block.clear_all()
-        for item in self.res_tree.get_children():
-            self.res_tree.delete(item)
-        self.export_rows = []
-        self.btn_export.config(state=tk.DISABLED)
-        self.status_var.set(
-            "Все карточки, результаты и таблица очищены."
-        )
-
-
-if __name__ == "__main__":
-    root = tk.Tk()
-    app = FootballTacticsApp(root)
-    root.mainloop()
+                    "team": analog
