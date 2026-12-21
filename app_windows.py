@@ -1236,7 +1236,7 @@ class FootballTacticsApp:
     # ------------------------------------------------------------------
     # Парсер CSV-отчёта TOP3_*.csv (чтение строго по индексам столбцов).
     # ------------------------------------------------------------------
-      def _parse_report_csv(self, path):
+    def _parse_report_csv(self, path):
         encodings = ("cp1251", "utf-8-sig", "utf-8")
         df = None
         last_error = None
