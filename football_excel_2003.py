@@ -39,12 +39,12 @@ def save_football_reports(df, base_path, sheet_name="Сравнение", row_ro
         color = "#FFFFFF" if role == "section" else "#111827"
         weight = "bold" if role in ("section", "verdict") else "normal"
         out.append("<tr>")
-     col_w = [250, 320, 320, 440]
-     for c_i, val in enumerate(row.tolist()):
-         txt = html.escape(str(val if val is not None else "")).replace("\n", "&#10;")
-         w_attr = f' width="{col_w[c_i]}"' if c_i < len(col_w) else ""
-         out.append(f'<td{w_attr} style="background-color:{bg}; color:{color}; font-weight:{weight};">{txt}</td>')
-        
+        col_w = [250, 320, 320, 440]
+        for c_i, val in enumerate(row.tolist()):
+            txt = html.escape(str(val if val is not None else "")).replace("\n", "&#10;")
+            w_attr = f' width="{col_w[c_i]}"' if c_i < len(col_w) else ""
+            out.append(f'<td{w_attr} style="background-color:{bg}; color:{color}; font-weight:{weight};">{txt}</td>')
+
         out.append("</tr>")
     out.append("</table></body></html>")
     with open(xls_path, "w", encoding="utf-8-sig") as f:
@@ -106,6 +106,8 @@ def save_football_reports(df, base_path, sheet_name="Сравнение", row_ro
 
     df.to_csv(csv_path, index=False, sep=";", encoding="cp1251", errors="replace")
     return xls_path, xlsx_path, csv_path
+
+
 def open_football_compare_dialog(app):
     path_a = filedialog.askopenfilename(
         title="Выберите отчёт Команды А (.csv или .xlsx)",
@@ -204,6 +206,7 @@ def open_football_compare_dialog(app):
             candidates.sort(key=lambda x: x[0])
             return candidates[0][1]
         return next((a for a in rep["analogs"] if a["team"] == tm_name), None)
+
     def _analog_fact(rep, m_idx, raw_item):
         tm_name = raw_item.split("(")[0].strip()
         pct_m = re.search(r"(\d+(?:[.,]\d+)?)%\)", raw_item)
