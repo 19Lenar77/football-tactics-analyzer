@@ -1416,8 +1416,7 @@ class FootballTacticsApp:
          messagebox.showerror("Ошибка сравнения", traceback.format_exc())
          return
 
-        from football_excel_2003 import open_football_compare_dialog
-        return open_football_compare_dialog(self)
+       
 
         
         if not path_a:
