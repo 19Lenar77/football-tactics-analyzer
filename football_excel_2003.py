@@ -155,7 +155,7 @@ def open_football_compare_dialog(app):
         if not sp:
             return
         try:
-            xls_f, xlsx_f, _ = save_football_reports(pd.DataFrame(cmp_rows), os.path.splitext(sp)[0], row_roles=cmp_roles)
+            xls_f, xlsx_f, _ = save_football_reports(pd.DataFrame(cmp_rows), sp, row_roles=cmp_roles)
             messagebox.showinfo("Сохранено", f"Файлы сохранены:\n{xls_f} (Excel 2003)\n{xlsx_f}", parent=win)
         except Exception as e:
             messagebox.showerror("Ошибка сохранения", str(e), parent=win)
@@ -178,23 +178,35 @@ def open_football_compare_dialog(app):
     tree.heading("ca", text=f"Команда А: {rep_a['team']}")
     tree.heading("cb", text=f"Команда Б: {rep_b['team']}")
     tree.heading("nt", text="Фактическая статистика эталонов (с датами) / Пояснение")
-    tree.column("sec", width=260, anchor="w")
+    tree.column("sec", width=270, anchor="w")
     tree.column("ca", width=330, anchor="w")
     tree.column("cb", width=330, anchor="w")
-    tree.column("nt", width=360, anchor="w")
+    tree.column("nt", width=370, anchor="w")
 
     def add_row(sec, va, vb, nt="", role="norm"):
         tree.insert("", tk.END, values=(sec.replace("\n", " "), va.replace("\n", " | "), vb.replace("\n", " | "), nt.replace("\n", " | ")))
         cmp_rows.append({"Блок / Показатель": sec, f"Команда А ({rep_a['team']})": va, f"Команда Б ({rep_b['team']})": vb, "Фактическая статистика эталонов / Пояснение": nt})
         cmp_roles.append(role)
 
+    def _find_exact_analog(rep, m_idx, tm_name, pct_val):
+        candidates = []
+        for an in rep["analogs"]:
+            if an["team"] != tm_name:
+                continue
+            m_hit = re.search(rf"М{m_idx}:\s*(\d+(?:[.,]\d+)?)%", an["matches_str"])
+            if m_hit:
+                hit_pct = float(m_hit.group(1).replace(",", "."))
+                candidates.append((abs(hit_pct - pct_val), an))
+        if candidates:
+            candidates.sort(key=lambda x: x[0])
+            return candidates[0][1]
+        return next((a for a in rep["analogs"] if a["team"] == tm_name), None)
     def _analog_fact(rep, m_idx, raw_item):
         tm_name = raw_item.split("(")[0].strip()
         pct_m = re.search(r"(\d+(?:[.,]\d+)?)%\)", raw_item)
+        pct_val = float(pct_m.group(1).replace(",", ".")) if pct_m else 0.0
         pct_s = f"{pct_m.group(1)}%" if pct_m else ""
-        best = next((a for a in rep["analogs"] if a["team"] == tm_name and f"М{m_idx}:" in a["matches_str"]), None)
-        if best is None:
-            best = next((a for a in rep["analogs"] if a["team"] == tm_name), None)
+        best = _find_exact_analog(rep, m_idx, tm_name, pct_val)
         if best is None:
             return raw_item
         dt = best["date"]
@@ -203,10 +215,24 @@ def open_football_compare_dialog(app):
             return f"{tm_name} ({dt} — {pct_s}): {st}"
         return f"{tm_name} ({dt} — {pct_s}): стаб. эталона {best['stability']}"
 
-    def _main_dates(rep, an):
-        idxs = [int(x) for x in re.findall(r"М(\d+):", an["matches_str"])]
-        dts = [m["date"] for m in rep["matches"] if m["idx"] in idxs and m.get("date")]
-        return ", ".join(dts) if dts else "серия 3 игр"
+    def _expand_pairs(rep):
+        m_by_idx = {m["idx"]: m for m in rep["matches"]}
+        pairs = []
+        for an in rep["analogs"]:
+            hits = re.findall(r"М(\d+):\s*(\d+(?:[.,]\d+)?)%", an["matches_str"])
+            for idx_s, pct_s in hits:
+                m_idx = int(idx_s)
+                m_obj = m_by_idx.get(m_idx)
+                m_dt = m_obj["date"] if m_obj else ""
+                pairs.append({
+                    "m_idx": m_idx,
+                    "m_date": m_dt,
+                    "pct": float(pct_s.replace(",", ".")),
+                    "pct_str": f"{pct_s}%",
+                    "an": an,
+                })
+        pairs.sort(key=lambda p: (p["m_idx"], -p["pct"]))
+        return pairs
 
     dates_a = " — ".join(m["date"] for m in rep_a["matches"] if m.get("date"))
     dates_b = " — ".join(m["date"] for m in rep_b["matches"] if m.get("date"))
@@ -221,22 +247,29 @@ def open_football_compare_dialog(app):
         nt = "\n".join(_analog_fact(rep_b, m["idx"], x) for x in m["matched_analogs"][:2]) if m["matched_analogs"] else f"На дату {m['date']}: аналогов >= 70% нет"
         add_row(f"{rep_b['team']} — Матч {m['idx']} ({m['date']})", "—", app._describe_match_style(m), nt, "team_b")
 
-    add_row("=== 3. ИТОГОВЫЕ КОМАНДЫ-АНАЛОГИ (ДАТЫ ОСНОВНОЙ КОМАНДЫ И ЭТАЛОНА) ===", "", "", "Природа схожести и фактическая статистика эталонов", "section")
-    for an in rep_a["analogs"]:
-        fn = f"Итоговое совпадение: {an['total_pct']:.1f}%" + (f" | Факт {an['team']} ({an['date']}): Владение {an['poss']:.0f}%, Удары {an['shots']:.0f}, Линия {an['line']:.1f}м" if an["poss"] is not None and an["line"] is not None else "")
-        add_row(f"Аналог {rep_a['team']} ({_main_dates(rep_a, an)}): {an['team']} ({an['date']})", app._describe_analog(an), "—", fn, "team_a")
-    for an in rep_b["analogs"]:
-        fn = f"Итоговое совпадение: {an['total_pct']:.1f}%" + (f" | Факт {an['team']} ({an['date']}): Владение {an['poss']:.0f}%, Удары {an['shots']:.0f}, Линия {an['line']:.1f}м" if an["poss"] is not None and an["line"] is not None else "")
-        add_row(f"Аналог {rep_b['team']} ({_main_dates(rep_b, an)}): {an['team']} ({an['date']})", "—", app._describe_analog(an), fn, "team_b")
+    add_row("=== 3. ПОМАТЧЕВЫЕ ПАРЫ С ЭТАЛОНАМИ (1 МАТЧ ОСНОВНОЙ КОМАНДЫ ↔ 1 МАТЧ ЭТАЛОНА) ===", "", "", "Точное совпадение и фактическая статистика эталона", "section")
+    pairs_a = _expand_pairs(rep_a)
+    for p in pairs_a:
+        an = p["an"]
+        fn = f"Совпадение М{p['m_idx']} ({p['m_date']}) с {an['team']} ({an['date']}): {p['pct_str']}"
+        if an["poss"] is not None and an["line"] is not None:
+            fn += f" | Факт {an['team']} ({an['date']}): Владение {an['poss']:.0f}%, Удары {an['shots']:.0f}, Линия {an['line']:.1f}м"
+        add_row(f"Аналог {rep_a['team']} ({p['m_date']}): {an['team']} ({an['date']})", f"Матч {p['m_idx']} ({p['m_date']}) ~ {p['pct_str']} | {app._describe_analog(an)}", "—", fn, "team_a")
+
+    pairs_b = _expand_pairs(rep_b)
+    for p in pairs_b:
+        an = p["an"]
+        fn = f"Совпадение М{p['m_idx']} ({p['m_date']}) с {an['team']} ({an['date']}): {p['pct_str']}"
+        if an["poss"] is not None and an["line"] is not None:
+            fn += f" | Факт {an['team']} ({an['date']}): Владение {an['poss']:.0f}%, Удары {an['shots']:.0f}, Линия {an['line']:.1f}м"
+        add_row(f"Аналог {rep_b['team']} ({p['m_date']}): {an['team']} ({an['date']})", "—", f"Матч {p['m_idx']} ({p['m_date']}) ~ {p['pct_str']} | {app._describe_analog(an)}", fn, "team_b")
 
     add_row("=== 4. СВОДНЫЕ СРЕДНИЕ И ТЕКСТОВЫЙ ВЫВОД ===", "", "", f"Серия {rep_a['team']} ({dates_a}) vs {rep_b['team']} ({dates_b})", "section")
     dp, ds, dl = rep_a["avg_poss"] - rep_b["avg_poss"], rep_a["avg_shots"] - rep_b["avg_shots"], rep_a["avg_line"] - rep_b["avg_line"]
     add_row("Среднее владение мячом (%)", f"{rep_a['avg_poss']:.0f}%", f"{rep_b['avg_poss']:.0f}%", f"Перевес у {rep_a['team'] if dp >= 0 else rep_b['team']} (+{abs(dp):.0f}%)", "verdict")
     add_row("Среднее число ударов за игру", f"{rep_a['avg_shots']:.0f} уд.", f"{rep_b['avg_shots']:.0f} уд.", f"Больше бьёт {rep_a['team'] if ds >= 0 else rep_b['team']} (+{abs(ds):.0f} уд.)", "verdict")
     add_row("Средняя высота линии (м)", f"{rep_a['avg_line']:.1f} м", f"{rep_b['avg_line']:.1f} м", f"Разница высоты блока: {abs(dl):.1f} м", "verdict")
-    add_row("Общая стабильность рисунка", rep_a["overall_stability"], rep_b["overall_stability"], f"Совпадений: {len(rep_a['analogs'])} у {rep_a['team']} ({dates_a}) против {len(rep_b['analogs'])} у {rep_b['team']} ({dates_b})", "verdict")
+    add_row("Общая стабильность рисунка", rep_a["overall_stability"], rep_b["overall_stability"], f"Поматчевых совпадений >=70%: {len(pairs_a)} у {rep_a['team']} ({dates_a}) против {len(pairs_b)} у {rep_b['team']} ({dates_b})", "verdict")
     common = sorted({a["team"] for a in rep_a["analogs"]}.intersection({b["team"] for b in rep_b["analogs"]}))
     add_row("ВЫВОД 1: Территория и темп", f"{rep_a['team']} ({dates_a}): линия {rep_a['avg_line']:.1f}м, владение {rep_a['avg_poss']:.0f}%", f"{rep_b['team']} ({dates_b}): линия {rep_b['avg_line']:.1f}м, владение {rep_b['avg_poss']:.0f}%", "Контраст высокого прессинга против закрытого блока" if abs(dl) >= 6.0 else "Близкая высота расположения команд", "verdict")
     add_row("ВЫВОД 2: Сила подтверждённых аналогов", f"{rep_a['team']}: серий 3/3 — {sum(1 for a in rep_a['analogs'] if a['match_count'] == 3)}", f"{rep_b['team']}: серий 3/3 — {sum(1 for a in rep_b['analogs'] if a['match_count'] == 3)}", f"Общие аналоги: {', '.join(common) if common else 'пересечений нет'}", "verdict")
-    
-    
