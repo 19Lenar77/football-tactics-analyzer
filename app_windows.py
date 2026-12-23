@@ -14,7 +14,7 @@ from flashscore_engine import (
     parse_flashscore_url,
 )
 import pandas as pd
-from football_excel_2003
+
 import save_football_reports
 
 # Минимальный порог схожести, при котором совпадение выводится в таблицу.
@@ -1411,7 +1411,7 @@ class FootballTacticsApp:
         from football_excel_2003 import open_football_compare_dialog
         return open_football_compare_dialog(self)
 
-        )
+        
         if not path_a:
             return
         path_b = filedialog.askopenfilename(
