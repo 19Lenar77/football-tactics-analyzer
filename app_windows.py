@@ -1416,7 +1416,7 @@ class FootballTacticsApp:
          messagebox.showerror("Ошибка сравнения", traceback.format_exc())
          return
     
-   def reset_all(self):                  
+    def reset_all(self):                  
         self.main_block.clear_all()
         for block in self.cand_blocks:
             block.clear_all()
