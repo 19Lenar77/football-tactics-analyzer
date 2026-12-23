@@ -33,6 +33,7 @@ jobs:
         run: >-
           pyinstaller --noconfirm --clean --onefile --windowed
           --name FootballTacticsAnalyzer app_windows.py
+          --paths=. --hidden-import=football_excel_2003
 
       - name: Upload executable artifact
         uses: actions/upload-artifact@v4
