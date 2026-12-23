@@ -15,7 +15,7 @@ from flashscore_engine import (
 )
 import pandas as pd
 
-import save_football_reports
+
 
 # Минимальный порог схожести, при котором совпадение выводится в таблицу.
 SIMILARITY_THRESHOLD = 70.0
