@@ -39,9 +39,12 @@ def save_football_reports(df, base_path, sheet_name="Сравнение", row_ro
         color = "#FFFFFF" if role == "section" else "#111827"
         weight = "bold" if role in ("section", "verdict") else "normal"
         out.append("<tr>")
-        for val in row.tolist():
-            txt = html.escape(str(val if val is not None else "")).replace("\n", "<br>")
-            out.append(f'<td style="background-color:{bg}; color:{color}; font-weight:{weight};">{txt}</td>')
+     col_w = [250, 320, 320, 440]
+     for c_i, val in enumerate(row.tolist()):
+         txt = html.escape(str(val if val is not None else "")).replace("\n", "&#10;")
+         w_attr = f' width="{col_w[c_i]}"' if c_i < len(col_w) else ""
+         out.append(f'<td{w_attr} style="background-color:{bg}; color:{color}; font-weight:{weight};">{txt}</td>')
+        
         out.append("</tr>")
     out.append("</table></body></html>")
     with open(xls_path, "w", encoding="utf-8-sig") as f:
