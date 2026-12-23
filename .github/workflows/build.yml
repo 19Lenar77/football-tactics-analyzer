@@ -27,13 +27,12 @@ jobs:
         run: >-
           python -m pip install pandas numpy matplotlib seaborn openpyxl requests curl_cffi certifi pyinstaller
 
-     
-
       - name: Build executable
         run: >-
           pyinstaller --noconfirm --clean --onefile --windowed
-          --name FootballTacticsAnalyzer app_windows.py
           --paths=. --hidden-import=football_excel_2003
+          --add-data "football_excel_2003.py;."
+          --name FootballTacticsAnalyzer app_windows.py
 
       - name: Upload executable artifact
         uses: actions/upload-artifact@v4
