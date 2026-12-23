@@ -1,16 +1,19 @@
 import html
 import math
+import os
+import re
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 import pandas as pd
 
+
 def save_football_reports(df, base_path, sheet_name="Сравнение", row_roles=None):
-    """Сохраняет отчёт сразу в Excel 2003 (.xls), современный Excel (.xlsx) и CSV (cp1251)."""
     xls_path = base_path + ".xls"
     xlsx_path = base_path + ".xlsx"
     csv_path = base_path + ".csv"
 
-    # 1. Формат Excel 2003 (.xls через HTML-таблицу с сохранением цветов и переноса строк)
     bg_map = {
         "section": "#334155",
         "team_a": "#FFF9DB",
@@ -44,7 +47,6 @@ def save_football_reports(df, base_path, sheet_name="Сравнение", row_ro
     with open(xls_path, "w", encoding="utf-8-sig") as f:
         f.write("".join(out))
 
-    # 2. Современный Excel (.xlsx) с автоподбором ширины столбцов и высоты строк
     with pd.ExcelWriter(xlsx_path, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name=sheet_name)
         ws = writer.sheets[sheet_name]
@@ -99,6 +101,142 @@ def save_football_reports(df, base_path, sheet_name="Сравнение", row_ro
                 lines = max(lines, sum(max(1, math.ceil(len(p) / w)) for p in val.split("\n")))
             ws.row_dimensions[r].height = max(22, lines * 15 + 6)
 
-    # 3. CSV для резервной совместимости
     df.to_csv(csv_path, index=False, sep=";", encoding="cp1251", errors="replace")
     return xls_path, xlsx_path, csv_path
+def open_football_compare_dialog(app):
+    path_a = filedialog.askopenfilename(
+        title="Выберите отчёт Команды А (.csv или .xlsx)",
+        filetypes=[("Отчёты анализатора", "*.csv *.xlsx"), ("CSV", "*.csv"), ("Excel", "*.xlsx")],
+    )
+    if not path_a:
+        return
+    path_b = filedialog.askopenfilename(
+        title="Выберите отчёт Команды Б (.csv или .xlsx)",
+        filetypes=[("Отчёты анализатора", "*.csv *.xlsx"), ("CSV", "*.csv"), ("Excel", "*.xlsx")],
+    )
+    if not path_b:
+        return
+
+    try:
+        rep_a = app._parse_report_csv(path_a)
+        rep_b = app._parse_report_csv(path_b)
+    except Exception as err:
+        messagebox.showerror("Ошибка чтения отчётов", str(err))
+        return
+
+    win = tk.Toplevel(app.root)
+    win.title(f"Тактическое сравнение: {rep_a['team']} vs {rep_b['team']}")
+    sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+    win.geometry(f"{min(1260, int(sw * 0.94))}x{min(780, int(sh * 0.88))}")
+    win.configure(bg="#18191c")
+
+    top = tk.Frame(win, bg="#202225", padx=12, pady=8)
+    top.pack(fill=tk.X)
+    tk.Label(
+        top,
+        text=f"СРАВНЕНИЕ ОТЧЁТОВ: {rep_a['team'].upper()}  vs  {rep_b['team'].upper()}",
+        bg="#202225",
+        fg="#faa61a",
+        font=("Arial", 11, "bold"),
+    ).pack(side=tk.LEFT)
+
+    cmp_rows, cmp_roles = [], []
+
+    def save_cmp():
+        sa = re.sub(r'[<>:"/\\|?*]+', "_", rep_a["team"]).strip(" .")
+        sb = re.sub(r'[<>:"/\\|?*]+', "_", rep_b["team"]).strip(" .")
+        sp = filedialog.asksaveasfilename(
+            parent=win,
+            title="Сохранить сравнение (Excel 2003 .xls + .xlsx + .csv)",
+            defaultextension=".xls",
+            initialfile=f"Compare_{sa}_vs_{sb}.xls",
+            filetypes=[("Excel 2003 (*.xls)", "*.xls"), ("Excel (*.xlsx)", "*.xlsx")],
+        )
+        if not sp:
+            return
+        try:
+            xls_f, xlsx_f, _ = save_football_reports(pd.DataFrame(cmp_rows), os.path.splitext(sp)[0], row_roles=cmp_roles)
+            messagebox.showinfo("Сохранено", f"Файлы сохранены:\n{xls_f} (Excel 2003)\n{xlsx_f}", parent=win)
+        except Exception as e:
+            messagebox.showerror("Ошибка сохранения", str(e), parent=win)
+
+    tk.Button(top, text="💾 Сохранить в Excel 2003 (.xls) и .xlsx", bg="#3ba55c", fg="white", font=("Arial", 9, "bold"), padx=12, pady=4, command=save_cmp).pack(side=tk.RIGHT)
+
+    frame = tk.Frame(win, bg="#282b30")
+    frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+    tree = ttk.Treeview(frame, columns=("sec", "ca", "cb", "nt"), show="headings", height=24)
+    vsb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    hsb = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    vsb.grid(row=0, column=1, sticky="ns")
+    hsb.grid(row=1, column=0, sticky="ew")
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+
+    tree.heading("sec", text="Блок / Показатель (с датами матчей)")
+    tree.heading("ca", text=f"Команда А: {rep_a['team']}")
+    tree.heading("cb", text=f"Команда Б: {rep_b['team']}")
+    tree.heading("nt", text="Фактическая статистика эталонов (с датами) / Пояснение")
+    tree.column("sec", width=260, anchor="w")
+    tree.column("ca", width=330, anchor="w")
+    tree.column("cb", width=330, anchor="w")
+    tree.column("nt", width=360, anchor="w")
+
+    def add_row(sec, va, vb, nt="", role="norm"):
+        tree.insert("", tk.END, values=(sec.replace("\n", " "), va.replace("\n", " | "), vb.replace("\n", " | "), nt.replace("\n", " | ")))
+        cmp_rows.append({"Блок / Показатель": sec, f"Команда А ({rep_a['team']})": va, f"Команда Б ({rep_b['team']})": vb, "Фактическая статистика эталонов / Пояснение": nt})
+        cmp_roles.append(role)
+
+    def _analog_fact(rep, m_idx, raw_item):
+        tm_name = raw_item.split("(")[0].strip()
+        pct_m = re.search(r"(\d+(?:[.,]\d+)?)%\)", raw_item)
+        pct_s = f"{pct_m.group(1)}%" if pct_m else ""
+        best = next((a for a in rep["analogs"] if a["team"] == tm_name and f"М{m_idx}:" in a["matches_str"]), None)
+        if best is None:
+            best = next((a for a in rep["analogs"] if a["team"] == tm_name), None)
+        if best is None:
+            return raw_item
+        dt = best["date"]
+        if best["poss"] is not None and best["line"] is not None:
+            st = app._describe_match_style({"poss": best["poss"], "shots": best["shots"] or 0.0, "line": best["line"], "stability": best["stability"], "trend": "0.0%"})
+            return f"{tm_name} ({dt} — {pct_s}): {st}"
+        return f"{tm_name} ({dt} — {pct_s}): стаб. эталона {best['stability']}"
+
+    def _main_dates(rep, an):
+        idxs = [int(x) for x in re.findall(r"М(\d+):", an["matches_str"])]
+        dts = [m["date"] for m in rep["matches"] if m["idx"] in idxs and m.get("date")]
+        return ", ".join(dts) if dts else "серия 3 игр"
+
+    dates_a = " — ".join(m["date"] for m in rep_a["matches"] if m.get("date"))
+    dates_b = " — ".join(m["date"] for m in rep_b["matches"] if m.get("date"))
+
+    add_row(f"=== 1. ТРИ ПОСЛЕДНИЕ ИГРЫ: {rep_a['team'].upper()} ({dates_a}) ===", "", "", "Индивидуальный разбор и фактический стиль близких эталонов", "section")
+    for m in rep_a["matches"]:
+        nt = "\n".join(_analog_fact(rep_a, m["idx"], x) for x in m["matched_analogs"][:2]) if m["matched_analogs"] else f"На дату {m['date']}: аналогов >= 70% нет"
+        add_row(f"{rep_a['team']} — Матч {m['idx']} ({m['date']})", app._describe_match_style(m), "—", nt, "team_a")
+
+    add_row(f"=== 2. ТРИ ПОСЛЕДНИЕ ИГРЫ: {rep_b['team'].upper()} ({dates_b}) ===", "", "", "Индивидуальный разбор и фактический стиль близких эталонов", "section")
+    for m in rep_b["matches"]:
+        nt = "\n".join(_analog_fact(rep_b, m["idx"], x) for x in m["matched_analogs"][:2]) if m["matched_analogs"] else f"На дату {m['date']}: аналогов >= 70% нет"
+        add_row(f"{rep_b['team']} — Матч {m['idx']} ({m['date']})", "—", app._describe_match_style(m), nt, "team_b")
+
+    add_row("=== 3. ИТОГОВЫЕ КОМАНДЫ-АНАЛОГИ (ДАТЫ ОСНОВНОЙ КОМАНДЫ И ЭТАЛОНА) ===", "", "", "Природа схожести и фактическая статистика эталонов", "section")
+    for an in rep_a["analogs"]:
+        fn = f"Итоговое совпадение: {an['total_pct']:.1f}%" + (f" | Факт {an['team']} ({an['date']}): Владение {an['poss']:.0f}%, Удары {an['shots']:.0f}, Линия {an['line']:.1f}м" if an["poss"] is not None and an["line"] is not None else "")
+        add_row(f"Аналог {rep_a['team']} ({_main_dates(rep_a, an)}): {an['team']} ({an['date']})", app._describe_analog(an), "—", fn, "team_a")
+    for an in rep_b["analogs"]:
+        fn = f"Итоговое совпадение: {an['total_pct']:.1f}%" + (f" | Факт {an['team']} ({an['date']}): Владение {an['poss']:.0f}%, Удары {an['shots']:.0f}, Линия {an['line']:.1f}м" if an["poss"] is not None and an["line"] is not None else "")
+        add_row(f"Аналог {rep_b['team']} ({_main_dates(rep_b, an)}): {an['team']} ({an['date']})", "—", app._describe_analog(an), fn, "team_b")
+
+    add_row("=== 4. СВОДНЫЕ СРЕДНИЕ И ТЕКСТОВЫЙ ВЫВОД ===", "", "", f"Серия {rep_a['team']} ({dates_a}) vs {rep_b['team']} ({dates_b})", "section")
+    dp, ds, dl = rep_a["avg_poss"] - rep_b["avg_poss"], rep_a["avg_shots"] - rep_b["avg_shots"], rep_a["avg_line"] - rep_b["avg_line"]
+    add_row("Среднее владение мячом (%)", f"{rep_a['avg_poss']:.0f}%", f"{rep_b['avg_poss']:.0f}%", f"Перевес у {rep_a['team'] if dp >= 0 else rep_b['team']} (+{abs(dp):.0f}%)", "verdict")
+    add_row("Среднее число ударов за игру", f"{rep_a['avg_shots']:.0f} уд.", f"{rep_b['avg_shots']:.0f} уд.", f"Больше бьёт {rep_a['team'] if ds >= 0 else rep_b['team']} (+{abs(ds):.0f} уд.)", "verdict")
+    add_row("Средняя высота линии (м)", f"{rep_a['avg_line']:.1f} м", f"{rep_b['avg_line']:.1f} м", f"Разница высоты блока: {abs(dl):.1f} м", "verdict")
+    add_row("Общая стабильность рисунка", rep_a["overall_stability"], rep_b["overall_stability"], f"Совпадений: {len(rep_a['analogs'])} у {rep_a['team']} ({dates_a}) против {len(rep_b['analogs'])} у {rep_b['team']} ({dates_b})", "verdict")
+    common = sorted({a["team"] for a in rep_a["analogs"]}.intersection({b["team"] for b in rep_b["analogs"]}))
+    add_row("ВЫВОД 1: Территория и темп", f"{rep_a['team']} ({dates_a}): линия {rep_a['avg_line']:.1f}м, владение {rep_a['avg_poss']:.0f}%", f"{rep_b['team']} ({dates_b}): линия {rep_b['avg_line']:.1f}м, владение {rep_b['avg_poss']:.0f}%", "Контраст высокого прессинга против закрытого блока" if abs(dl) >= 6.0 else "Близкая высота расположения команд", "verdict")
+    add_row("ВЫВОД 2: Сила подтверждённых аналогов", f"{rep_a['team']}: серий 3/3 — {sum(1 for a in rep_a['analogs'] if a['match_count'] == 3)}", f"{rep_b['team']}: серий 3/3 — {sum(1 for a in rep_b['analogs'] if a['match_count'] == 3)}", f"Общие аналоги: {', '.join(common) if common else 'пересечений нет'}", "verdict")
+    
+    
