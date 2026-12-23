@@ -1408,9 +1408,9 @@ class FootballTacticsApp:
             f"стаб. аналога {an['stability']} — {stab_txt}){extra}"
         )
     def compare_two_reports(self):
-        path_a = filedialog.askopenfilename(
-            title="Выберите CSV-отчёт Команды А",
-            filetypes=[("CSV reports", "*.csv")],
+        from football_excel_2003 import open_football_compare_dialog
+        return open_football_compare_dialog(self)
+
         )
         if not path_a:
             return
