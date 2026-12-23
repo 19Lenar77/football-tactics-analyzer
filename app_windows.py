@@ -1408,6 +1408,14 @@ class FootballTacticsApp:
             f"стаб. аналога {an['stability']} — {stab_txt}){extra}"
         )
     def compare_two_reports(self):
+     try:
+         from football_excel_2003 import open_football_compare_dialog
+         return open_football_compare_dialog(self)
+     except Exception:
+         import traceback
+         messagebox.showerror("Ошибка сравнения", traceback.format_exc())
+         return
+
         from football_excel_2003 import open_football_compare_dialog
         return open_football_compare_dialog(self)
 
