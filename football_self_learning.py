@@ -180,30 +180,30 @@ def open_self_learning_dialog(app):
     def save_db():
         df_holder["df"].to_csv(db_path, index=False, sep=";", encoding="utf-8-sig")
         refresh_view()
-    def load_zip_pair():
-        zp = filedialog.askopenfilename(parent=win, title="Выберите analyzed_results.zip (5 игр Команды А + 5 игр Команды Б)", filetypes=[("ZIP", "*.zip")])
-        if not zp:
-            return
+    def add_current_from_app():
+        loaded = getattr(app, "loaded_data", {})
         slots = {"main": [], "cand_1": []}
-        with ZipFile(zp) as zf:
-            for fn in zf.namelist():
-                m = re.fullmatch(r"(?:.*/)?(main|cand_1)_([1-5])\.csv", fn, flags=re.I)
-                if not m:
-                    continue
-                sid = m.group(1).lower()
-                df_m = pd.read_csv(zf.open(fn), sep=";")
-                if len(df_m) < 5:
-                    continue
-                tm = str(df_m["team"].dropna().iloc[0]).strip() if "team" in df_m.columns else sid
-                dt_s = str(df_m["date"].dropna().iloc[0]).strip() if "date" in df_m.columns else ""
-                try:
-                    dt_o = pd.to_datetime(dt_s, dayfirst=True)
-                except Exception:
-                    dt_o = pd.Timestamp.min
-                slots[sid].append({"dt": dt_o, "date": dt_s, "team": tm, "df": df_m, "sig": build_match_signature(df_m)})
+        for (sid, m_idx), item in loaded.items():
+            if sid not in slots or item.get("sig") is None:
+                continue
+            dt_s = str(item.get("date", "")).strip()
+            try:
+                dt_o = pd.to_datetime(dt_s, dayfirst=True)
+            except Exception:
+                dt_o = pd.Timestamp.min
+            slots[sid].append({
+                "dt": dt_o,
+                "date": dt_s,
+                "team": item.get("team", sid),
+                "sig": item["sig"],
+            })
 
         if len(slots["main"]) < 2 or len(slots["cand_1"]) < 2:
-            messagebox.showwarning("Недостаточно данных", "В ZIP должны быть матчи Команды А (main_1..5) и Команды Б (cand_1_1..5).", parent=win)
+            messagebox.showwarning(
+                "Нет загруженных данных",
+                "Сначала в главном окне загрузите результаты из Colab кнопкой «2. Загрузить результаты из Colab (ZIP)» для Команды А и Команды Б (до 5 игр).",
+                parent=win,
+            )
             return
 
         def prof(lst):
@@ -295,7 +295,7 @@ def open_self_learning_dialog(app):
             save_football_reports(df_holder["df"], sp, sheet_name="База_Обучения", row_roles=roles)
             messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}", parent=win)
 
-    tk.Button(bar, text="📥 Загрузить ZIP (5+5 игр)", bg="#5865f2", fg="white", font=("Arial", 8, "bold"), command=load_zip_pair).pack(side=tk.LEFT, padx=(0, 8))
+    tk.Button(bar, text="➕ Рассчитать текущие 2 команды", bg="#5865f2", fg="white", font=("Arial", 8, "bold"), command=add_current_from_app).pack(side=tk.LEFT, padx=(0, 8))
     tk.Label(bar, text="Дата игры:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
     tk.Entry(bar, textvariable=mdate_var, width=10, bg="#1e2124", fg="white", insertbackground="white").pack(side=tk.LEFT, padx=(3, 6))
     tk.Label(bar, text="Счёт:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
