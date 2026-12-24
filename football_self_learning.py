@@ -95,7 +95,14 @@ def evaluate_match_prediction(pa, pb, w):
     elif diff >= 1.5:
         sig = f"Перевес {pa['team']} (П1 / 1Х) | {tot_h}"
     elif diff <= -1.5:
+        sig = f"Перевес {pb['team']} (П2 / Х2) | {tot_h}"
+    else:
+        sig = f"Равная игра (пропуск исхода) | {tot_h}"
+
+    return diff, sig
+
 def open_self_learning_dialog(app):
+
     db_path = get_learning_db_path()
     win = tk.Toplevel(app.root)
     win.title("🧠 Динамическая таблица самообучения (5 матчей снизу вверх + Б.Г. Чирва)")
