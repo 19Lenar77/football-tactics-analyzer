@@ -86,7 +86,7 @@ class TeamBlockWidget(tk.LabelFrame):
 
         self.urls_text = tk.Text(
             self,
-            height=3,
+            height=5,
             width=48,
             bg="#1e2124",
             fg="white",
@@ -127,7 +127,7 @@ class TeamBlockWidget(tk.LabelFrame):
         self.lbl_detected.pack(side=tk.RIGHT)
 
         self.tree = ttk.Treeview(
-            self, columns=("team", "date", "data"), show="headings", height=3
+            self, columns=("team", "date", "data"), show="headings", height=5
         )
         self.tree.heading("team", text="Команда")
         self.tree.heading("date", text="Дата матча (двойной клик — правка)")
@@ -697,7 +697,7 @@ class FootballTacticsApp:
             csv_files = []
             for name in names:
                 match = re.fullmatch(
-                    r"(?:.*/)?(main|cand_[1-5])_([1-3])\.csv",
+                    r"(?:.*/)?(main|cand_[1-5])_([1-5])\.csv",
                     name,
                     flags=re.IGNORECASE,
                 )
