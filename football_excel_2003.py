@@ -257,26 +257,26 @@ def open_football_compare_dialog(app):
         return
 
     win = tk.Toplevel(app.root)
-    win.title(f"Тактическое сравнение (Б.Г. Чирва): {rep_a['team']} vs {rep_b['team']}")
+    win.title(f"Полный тактический отчёт (Б.Г. Чирва, Гл. II–VI): {rep_a['team']} vs {rep_b['team']}")
     sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
     win.geometry(f"{min(1260, int(sw * 0.94))}x{min(780, int(sh * 0.88))}")
     win.configure(bg="#18191c")
 
     top = tk.Frame(win, bg="#202225", padx=12, pady=8)
     top.pack(fill=tk.X)
-    tk.Label(top, text=f"СРАВНЕНИЕ ОТЧЁТОВ (ЗАКОНОМЕРНОСТИ Б.Г. ЧИРВЫ): {rep_a['team'].upper()}  vs  {rep_b['team'].upper()}", bg="#202225", fg="#faa61a", font=("Arial", 11, "bold")).pack(side=tk.LEFT)
+    tk.Label(top, text=f"ПОЛНЫЙ ТАКТИЧЕСКИЙ ОТЧЁТ (Б.Г. ЧИРВА): {rep_a['team'].upper()}  vs  {rep_b['team'].upper()}", bg="#202225", fg="#faa61a", font=("Arial", 11, "bold")).pack(side=tk.LEFT)
 
     cmp_rows, cmp_roles = [], []
 
     def save_cmp():
         sa = re.sub(r'[<>:"/\\|?*]+', "_", rep_a["team"]).strip(" .")
         sb = re.sub(r'[<>:"/\\|?*]+', "_", rep_b["team"]).strip(" .")
-        sp = filedialog.asksaveasfilename(parent=win, title="Сохранить сравнение (Excel 2003 .xls + .xlsx + .csv)", defaultextension=".xls", initialfile=f"Compare_{sa}_vs_{sb}.xls", filetypes=[("Excel 2003 (*.xls)", "*.xls"), ("Excel (*.xlsx)", "*.xlsx")])
+        sp = filedialog.asksaveasfilename(parent=win, title="Сохранить полный отчёт (Excel 2003 .xls + .xlsx + .csv)", defaultextension=".xls", initialfile=f"Compare_{sa}_vs_{sb}.xls", filetypes=[("Excel 2003 (*.xls)", "*.xls"), ("Excel (*.xlsx)", "*.xlsx")])
         if not sp:
             return
         try:
             xls_f, xlsx_f, _ = save_football_reports(pd.DataFrame(cmp_rows), sp, row_roles=cmp_roles)
-            messagebox.showinfo("Сохранено", f"Файлы сохранены:\n{xls_f} (Excel 2003)\n{xlsx_f}", parent=win)
+            messagebox.showinfo("Сохранено", f"Полные отчёты сохранены:\n{xls_f} (Excel 2003)\n{xlsx_f}", parent=win)
         except Exception as e:
             messagebox.showerror("Ошибка сохранения", str(e), parent=win)
 
@@ -347,6 +347,12 @@ def open_football_compare_dialog(app):
                 pairs.append({"m_idx": mi, "m_date": mo["date"] if mo else "", "pct": float(pct_s.replace(",", ".")), "pct_str": f"{pct_s}%", "an": an})
         pairs.sort(key=lambda p: (p["m_idx"], -p["pct"]))
         return pairs
+
+    def _trend_num(m):
+        try:
+            return float(str(m.get("trend", "0")).replace("%", "").replace(",", ".").strip())
+        except Exception:
+            return 0.0
     dates_a = " — ".join(m["date"] for m in rep_a["matches"] if m.get("date"))
     dates_b = " — ".join(m["date"] for m in rep_b["matches"] if m.get("date"))
 
@@ -379,22 +385,36 @@ def open_football_compare_dialog(app):
             fn += f" | Факт {an['team']} ({an['date']}): Влад {an['poss']:.0f}%, Уд {an['shots']:.0f}, Линия {an['line']:.1f}м"
         add_row(f"Аналог {rep_b['team']} ({p['m_date']}): {an['team']} ({an['date']})", "—", f"Матч {p['m_idx']} ({p['m_date']}) ~ {p['pct_str']} | Карты {an['hm_pct']:.1f}%, Стат {an['stat_pct']:.1f}%", fn, "team_b")
 
-    add_row("=== 4. ИТОГОВЫЕ СРЕДНИЕ И АНАЛИТИЧЕСКИЙ ВЫВОД ПО Б.Г. ЧИРВЕ ===", "", "", f"Серия {rep_a['team']} ({dates_a}) vs {rep_b['team']} ({dates_b})", "section")
+    add_row("=== 4. ИТОГОВЫЕ СРЕДНИЕ, ТРЕНД ФОРМЫ И ВЫВОДЫ ПО Б.Г. ЧИРВЕ (ГЛ. II, V, VI) ===", "", "", f"Серия {rep_a['team']} ({dates_a}) vs {rep_b['team']} ({dates_b})", "section")
     dp, ds, dl = rep_a["avg_poss"] - rep_b["avg_poss"], rep_a["avg_shots"] - rep_b["avg_shots"], rep_a["avg_line"] - rep_b["avg_line"]
+    tr_a = _trend_num(rep_a["matches"][0]) if rep_a["matches"] else 0.0
+    tr_b = _trend_num(rep_b["matches"][0]) if rep_b["matches"] else 0.0
+    tr_a_str = " -> ".join(f"М{m['idx']}:{m.get('trend', '0.0%')}" for m in rep_a["matches"])
+    tr_b_str = " -> ".join(f"М{m['idx']}:{m.get('trend', '0.0%')}" for m in rep_b["matches"])
+
     add_row("Среднее владение мячом (%)", f"{rep_a['avg_poss']:.0f}%", f"{rep_b['avg_poss']:.0f}%", f"Перевес по контролю мяча у {rep_a['team'] if dp >= 0 else rep_b['team']} (+{abs(dp):.0f}%)", "verdict")
-    add_row("Среднее число ударов за игру", f"{rep_a['avg_shots']:.1f} уд.", f"{rep_b['avg_shots']:.1f} уд.", f"Больше бьёт по воротам {rep_a['team'] if ds >= 0 else rep_b['team']} (+{abs(ds):.1f} уд.)", "verdict")
+    add_row("Среднее число ударов за игру", f"{rep_a['avg_shots']:.1f} уд.", f"{rep_b['avg_shots']:.1f} уд.", f"Больше бьёт по воротам {rep_a['team'] if ds >= 0 else rep_b['team']} (+{abs(ds):.1f} уд.) | Прим. Чирвы (табл. 29): важна доля ударов из штрафной", "verdict")
     if rep_a["avg_pps"] is not None and rep_b["avg_pps"] is not None:
         add_row("Вертикальность (пасов на 1 удар, правило 1–5 пасов)", f"{rep_a['avg_pps']:.1f} пас./уд.", f"{rep_b['avg_pps']:.1f} пас./уд.", f"Острее и вертикальнее доставляет мяч {rep_a['team'] if rep_a['avg_pps'] <= rep_b['avg_pps'] else rep_b['team']} (меньше пасов до удара = выше конверсия по Чирве)", "verdict")
     if rep_a["avg_att_zone"] is not None and rep_b["avg_att_zone"] is not None:
-        add_row("Давление в зоне атаки <=35м (3х вероятность гола)", f"{rep_a['avg_att_zone']:.1f}%", f"{rep_b['avg_att_zone']:.1f}%", f"Выше активность в верхней трети у {rep_a['team'] if rep_a['avg_att_zone'] >= rep_b['avg_att_zone'] else rep_b['team']}", "verdict")
-    if rep_a["avg_box"] is not None and rep_b["avg_box"] is not None:
-        add_row("Плотность в штрафной площади (зона 85% голов)", f"{rep_a['avg_box']:.1f}%", f"{rep_b['avg_box']:.1f}%", f"Чаще проникает в штрафную {rep_a['team'] if rep_a['avg_box'] >= rep_b['avg_box'] else rep_b['team']}", "verdict")
+        add_row("Давление в зоне атаки <=35м (3х вероятность гола)", f"{rep_a['avg_att_zone']:.1f}%", f"{rep_b['avg_att_zone']:.1f}%", f"Разница давления в верхней трети: {rep_a['avg_att_zone'] - rep_b['avg_att_zone']:+.1f}% (табл. 6 и табл. 32 Б.Г. Чирвы)", "verdict")
+        add_row("Плотность в штрафной площади (зона 85% голов)", f"{rep_a['avg_box']:.1f}%", f"{rep_b['avg_box']:.1f}%", f"Разница проникновений в штрафную: {rep_a['avg_box'] - rep_b['avg_box']:+.1f}% (главный критерий класса по табл. 31–32)", "verdict")
     add_row("Средняя высота линии (м)", f"{rep_a['avg_line']:.1f} м", f"{rep_b['avg_line']:.1f} м", f"Разница высоты блока: {abs(dl):.1f} м", "verdict")
     add_row("Общая стабильность рисунка", rep_a["overall_stability"], rep_b["overall_stability"], f"Поматчевых совпадений >=70%: {len(pairs_a)} у {rep_a['team']} ({dates_a}) против {len(pairs_b)} у {rep_b['team']} ({dates_b})", "verdict")
+    add_row("Динамика формы (тренд последнего матча Δ%)", f"Последний матч (М1): {tr_a:+.1f}% ({tr_a_str})", f"Последний матч (М1): {tr_b:+.1f}% ({tr_b_str})", f"Лучший импульс формы перед игрой у {rep_a['team'] if tr_a >= tr_b else rep_b['team']} (разница тренда М1: {tr_a - tr_b:+.1f}%)", "verdict")
+
+    # Сценарный анализ по Главам V и VI Б.Г. Чирвы
+    low_block_clinch = (rep_b["avg_line"] < 46.5 and rep_b["avg_poss"] <= 43.0 and rep_a["avg_shots"] <= 11.0 and rep_a["avg_line"] <= 52.0) or (rep_a["avg_line"] < 46.5 and rep_a["avg_poss"] <= 43.0 and rep_b["avg_shots"] <= 11.0 and rep_b["avg_line"] <= 52.0)
+    if low_block_clinch:
+        scen_txt = "Риск закрытого низового сценария (ТМ / 0:0): компактный низкий блок (<46.5м, снижение пропущенных голов на 50% по табл. 25 Чирвы) против позиционного центра без давления в зоне <=35м"
+    elif abs(dl) >= 6.0:
+        scen_txt = "Контраст высокого прессинга (<=35м от ворот) против низкого оборонительного блока"
+    else:
+        scen_txt = "Близкая высота расположения команд на поле; исход решат эффективность в штрафной (табл. 31) и стандарты (30% голов)"
 
     common = sorted({a["team"] for a in rep_a["analogs"]}.intersection({b["team"] for b in rep_b["analogs"]}))
     common_txt = ", ".join(common) if common else "пересечений нет (разные модели игры)"
     ser3_a = sum(1 for a in rep_a["analogs"] if a["match_count"] == 3)
     ser3_b = sum(1 for a in rep_b["analogs"] if a["match_count"] == 3)
-    add_row("ВЫВОД 1 (Б.Г. Чирва): Территория и опасность атак", f"{rep_a['team']} ({dates_a}): линия {rep_a['avg_line']:.1f}м, владение {rep_a['avg_poss']:.0f}%", f"{rep_b['team']} ({dates_b}): линия {rep_b['avg_line']:.1f}м, владение {rep_b['avg_poss']:.0f}%", "Контраст высокого прессинга (<=35м от ворот) против низкого оборонительного блока" if abs(dl) >= 6.0 else "Близкая высота расположения команд на поле", "verdict")
-    add_row("ВЫВОД 2: Сила подтверждённых эталонов", f"{rep_a['team']}: серий 3/3 — {ser3_a} (пар: {len(pairs_a)})", f"{rep_b['team']}: серий 3/3 — {ser3_b} (пар: {len(pairs_b)})", f"Общие аналоги: {common_txt}", "verdict")
+    add_row("ВЫВОД 1 (Гл. V Чирвы): Территория и сценарий игры", f"{rep_a['team']} ({dates_a}): линия {rep_a['avg_line']:.1f}м, владение {rep_a['avg_poss']:.0f}%", f"{rep_b['team']} ({dates_b}): линия {rep_b['avg_line']:.1f}м, владение {rep_b['avg_poss']:.0f}%", scen_txt, "verdict")
+    add_row("ВЫВОД 2 (Гл. VI Чирвы): Сила эталонов и тренд перед матчем", f"{rep_a['team']}: серий 3/3 — {ser3_a} (пар: {len(pairs_a)}), тренд М1: {tr_a:+.1f}%", f"{rep_b['team']}: серий 3/3 — {ser3_b} (пар: {len(pairs_b)}), тренд М1: {tr_b:+.1f}%", f"Общие аналоги: {common_txt}", "verdict")
