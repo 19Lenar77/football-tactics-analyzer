@@ -30,7 +30,8 @@ jobs:
       - name: Build executable
         run: >-
           pyinstaller --noconfirm --clean --onefile --windowed
-          --paths=. --hidden-import=football_excel_2003
+          --paths=. --hidden-import=football_excel_2003 --hidden-import=football_self_learning --add-data "football_excel_2003.py;." --add-data "football_self_learning.py;."
+
           --add-data "football_excel_2003.py;."
           --name FootballTacticsAnalyzer app_windows.py
 
