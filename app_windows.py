@@ -78,7 +78,7 @@ class TeamBlockWidget(tk.LabelFrame):
 
         tk.Label(
             self,
-            text="Вставьте 3 ссылки с Flashscore:",
+            text="Вставьте 5 ссылки с Flashscore:",
             bg="#282b30",
             fg="#dcddde",
             font=("Arial", 8),
@@ -101,7 +101,7 @@ class TeamBlockWidget(tk.LabelFrame):
         btn_row.pack(fill=tk.X, pady=2)
         self.btn_load = tk.Button(
             btn_row,
-            text="Распознать 3 ссылки",
+            text="Распознать 5 ссылки",
             bg="#3ba55c",
             fg="white",
             font=("Arial", 8, "bold"),
@@ -264,7 +264,7 @@ class TeamBlockWidget(tk.LabelFrame):
     def start_load(self):
         raw = self.urls_text.get("1.0", tk.END).strip()
         links = re.findall(r"https?://[^\s]+", raw)
-        if len(links) != 3:
+        if len(links) not in (3, 4, 5):
             messagebox.showwarning(
                 "Нужно 3 ссылки",
                 f"Вставьте ровно 3 ссылки на матчи с Flashscore "
@@ -383,7 +383,7 @@ class FootballTacticsApp:
         self.notebook.add(tab1, text=" 1. Основная команда ")
         self.main_block = TeamBlockWidget(
             tab1,
-            "ОСНОВНАЯ КОМАНДА (3 матча)",
+            "ОСНОВНАЯ КОМАНДА (5 матча)",
             "#ff6b6b",
             self.status_var.set,
             "main",
@@ -599,7 +599,7 @@ class FootballTacticsApp:
             pass
 
     def export_colab_task(self):
-        if len(self.main_block.matches_data) != 3:
+        if len(self.main_block.matches_data) not in (3, 4, 5):
             messagebox.showwarning(
                 "Нет основной команды",
                 "Сначала распознайте 3 ссылки основной команды.",
