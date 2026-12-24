@@ -802,11 +802,15 @@ class FootballTacticsApp:
         poss = raw_info.get("poss") or 0
         shots = raw_info.get("shots") or 0
         line = raw_info.get("avg_x") or 0
-        return (
-            f"Владение:{poss:.0f}% | "
-            f"Удары:{shots} | "
-            f"Линия:{line}м"
-        )
+        base = f"Владение:{poss:.0f}% | Удары:{shots} | Линия:{line}м"
+        if "att_zone_pct" in raw_info:
+            base += (
+                f" | ЗА:{raw_info['att_zone_pct']:.1f}%"
+                f" | Штр:{raw_info['box_pct']:.1f}%"
+                f" | П/У:{raw_info['passes_per_shot']:.1f}"
+            )
+        return base
+
 
     def run_comparison(self):
         if len(self.main_block.matches_data) < 3 or any(
