@@ -827,7 +827,7 @@ class FootballTacticsApp:
     def run_comparison(self):
         if len(self.main_block.matches_data) < 3 or any(
             match.get("sig") is None
-            for match in self.main_block.matches_data[:3]
+            for match in self.main_block.matches_data[:5]
         ):
             messagebox.showwarning(
                 "Нет данных",
@@ -864,7 +864,7 @@ class FootballTacticsApp:
         summary_entries = {}
 
         for match_index, main_match in enumerate(
-            self.main_block.matches_data[:3], 1
+            self.main_block.matches_data[:5], 1
         ):
             raw_info = (main_match.get("sig") or {}).get(
                 "raw_info", {}
@@ -1017,7 +1017,7 @@ class FootballTacticsApp:
         # ------------------------------------------------------------------
         main_stats_raws = [
             (match.get("sig") or {}).get("raw_info", {}) or {}
-            for match in self.main_block.matches_data[:3]
+            for match in self.main_block.matches_data[:5]
             if match.get("sig") is not None
         ]
         if main_stats_raws:
@@ -1061,7 +1061,7 @@ class FootballTacticsApp:
             "Основная команда": (
                 "🏆 ИТОГОВЫЙ СВОДНЫЙ РЕЙТИНГ (матчи выше порога)"
             ),
-            "Дата матча (Основная)": "Все 3 матча",
+            "Дата матча (Основная)": "Все 5 матча",
             "Стабильность матча (Основная)": (
                 f"{self.main_block.stability_score}%"
             ),
@@ -1433,7 +1433,7 @@ class FootballTacticsApp:
          return
     def open_self_learning(self):
         try:
-            from football_excel_2003 import open_self_learning_dialog
+            from football_self_learning import open_self_learning_dialog
             return open_self_learning_dialog(self)
         except Exception:
             import traceback
