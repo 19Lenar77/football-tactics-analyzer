@@ -470,21 +470,10 @@ class FootballTacticsApp:
             command=self.export_results,
         )
         self.btn_export.pack(side=tk.LEFT, padx=10)
-        # Новая кнопка: сравнение двух сохранённых отчётов.
+        # Новая кнопка: сравнение двух сохраненных отчетов.
         self.btn_compare = tk.Button(
             ctrl_bar,
             text="⚖ Сравнить 2 отчёта (Команда А vs Команда Б)",
-        tk.Button(
-            ctrl_frame,
-            text="🧠 Прогноз и самообучение (5 игр)",
-            bg="#9b59b6",
-            fg="white",
-            font=("Arial", 9, "bold"),
-            padx=10,
-            pady=4,
-            command=self.open_self_learning,
-        ).pack(side=tk.LEFT, padx=4)
-
             bg="#faa61a",
             fg="black",
             font=("Arial", 9, "bold"),
@@ -493,6 +482,18 @@ class FootballTacticsApp:
             command=self.compare_two_reports,
         )
         self.btn_compare.pack(side=tk.LEFT, padx=6)
+
+        tk.Button(
+            ctrl_bar,
+            text="🧠 Прогноз и самообучение (5 игр)",
+            bg="#9b59b6",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            padx=10,
+            pady=6,
+            command=self.open_self_learning,
+        ).pack(side=tk.LEFT, padx=4)
+
 
         # Итоговая таблица растянута на 100% ширины окна.
         results_frame = tk.Frame(tab3, bg="#282b30")
