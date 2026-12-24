@@ -474,6 +474,17 @@ class FootballTacticsApp:
         self.btn_compare = tk.Button(
             ctrl_bar,
             text="⚖ Сравнить 2 отчёта (Команда А vs Команда Б)",
+        tk.Button(
+            ctrl_frame,
+            text="🧠 Прогноз и самообучение (5 игр)",
+            bg="#9b59b6",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            padx=10,
+            pady=4,
+            command=self.open_self_learning,
+        ).pack(side=tk.LEFT, padx=4)
+
             bg="#faa61a",
             fg="black",
             font=("Arial", 9, "bold"),
@@ -1419,6 +1430,15 @@ class FootballTacticsApp:
          import traceback
          messagebox.showerror("Ошибка сравнения", traceback.format_exc())
          return
+    def open_self_learning(self):
+        try:
+            from football_excel_2003 import open_self_learning_dialog
+            return open_self_learning_dialog(self)
+        except Exception:
+            import traceback
+            messagebox.showerror("Ошибка модуля самообучения", traceback.format_exc())
+            return
+
     
     def reset_all(self):                  
         self.main_block.clear_all()
