@@ -306,9 +306,3 @@ def open_self_learning_dialog(app):
     tk.Button(bar, text="📊 В Excel 2003 (.xls)", bg="#faa61a", fg="#18191c", font=("Arial", 8, "bold"), command=export_xls_db).pack(side=tk.RIGHT)
 
     refresh_view()
-
-        sig = f"Перевес {pb['team']} (П2 / Х2) | {tot_h}"
-    else:
-        sig = f"Равная игра (пропуск исхода) | {tot_h}"
-
-    return diff, sig
