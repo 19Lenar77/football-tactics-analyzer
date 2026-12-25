@@ -181,32 +181,41 @@ def open_self_learning_dialog(app):
         df_holder["df"].to_csv(db_path, index=False, sep=";", encoding="utf-8-sig")
         refresh_view()
     def add_current_from_app():
-        loaded = getattr(app, "loaded_data", {})
-        slots = {"main": [], "cand_1": []}
-        for (sid, m_idx), item in loaded.items():
-            if sid not in slots or item.get("sig") is None:
-                continue
-            dt_s = str(item.get("date", "")).strip()
-            try:
-                dt_o = pd.to_datetime(dt_s, dayfirst=True)
-            except Exception:
-                dt_o = pd.Timestamp.min
-            slots[sid].append({
-                "dt": dt_o,
-                "date": dt_s,
-                "team": item.get("team", sid),
-                "sig": item["sig"],
-            })
+        # Собираем все реально загруженные из ZIP матчи (от 3 до 5 игр) для обеих команд
+        main_blk = getattr(app, "main_block", None)
+        cand_blks = getattr(app, "cand_blocks", [])
+        cand_blk = cand_blks[0] if cand_blks else None
 
-        if len(slots["main"]) < 2 or len(slots["cand_1"]) < 2:
+        slots = {"main": [], "cand_1": []}
+        for sid, blk in (("main", main_blk), ("cand_1", cand_blk)):
+            if blk is None:
+                continue
+            for item in getattr(blk, "matches_data", []):
+                if not isinstance(item, dict) or item.get("sig") is None:
+                    continue
+                dt_s = str(item.get("date", "")).strip()
+                try:
+                    dt_o = pd.to_datetime(dt_s, dayfirst=True)
+                except Exception:
+                    dt_o = pd.Timestamp.min
+                slots[sid].append({
+                    "dt": dt_o,
+                    "date": dt_s,
+                    "team": item.get("team", blk.team_name or sid),
+                    "sig": item["sig"],
+                })
+
+        if len(slots["main"]) < 3 or len(slots["cand_1"]) < 3:
             messagebox.showwarning(
-                "Нет загруженных данных",
-                "Сначала в главном окне загрузите результаты из Colab кнопкой «2. Загрузить результаты из Colab (ZIP)» для Команды А и Команды Б (до 5 игр).",
+                "Недостаточно матчей",
+                f"Для расчёта нужно минимум 3 загруженных матча (из 4 или 5) у каждой команды.\n"
+                f"Сейчас готово: Команда А — {len(slots['main'])} игр, Команда Б — {len(slots['cand_1'])} игр.",
                 parent=win,
             )
             return
 
         def prof(lst):
+            # Берём все доступные (от 3 до 5) матчи строго снизу вверх (от старого к новому)
             seq = sorted(lst, key=lambda x: x["dt"])[-5:]
             stab = analyze_series_dynamics(seq)
             tr = float(seq[-1].get("trend_delta", 0.0))
@@ -218,18 +227,44 @@ def open_self_learning_dialog(app):
             wa = lambda k, d: round(sum(w * r.get(k, d) for w, r in zip(rw, raws)), 1)
             f2 = raws[-2:]
             fl = round(sum(r.get("avg_x", 52.5) for r in f2) / len(f2), 1)
-            return {"team": seq[0]["team"], "dates": " -> ".join(m["date"] for m in seq), "stab": stab, "trend": tr, "poss": wa("poss", 50.0), "shots": wa("shots", 10.0), "line": wa("avg_x", 52.5), "fresh_line": fl, "att_zone": wa("att_zone_pct", 25.0), "box": wa("box_pct", 8.0), "games_used": n}
+            return {
+                "team": seq[0]["team"],
+                "dates": " -> ".join(m["date"] for m in seq),
+                "stab": stab,
+                "trend": tr,
+                "poss": wa("poss", 50.0),
+                "shots": wa("shots", 10.0),
+                "line": wa("avg_x", 52.5),
+                "fresh_line": fl,
+                "att_zone": wa("att_zone_pct", 25.0),
+                "box": wa("box_pct", 8.0),
+                "games_used": n,
+            }
 
         pa, pb = prof(slots["main"]), prof(slots["cand_1"])
         w, _ = recalculate_weights(df_holder["df"])
         diff, sig = evaluate_match_prediction(pa, pb, w)
         new_r = pd.DataFrame([{
-            "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
-            "Проверка": "⏳ Ждёт дату и счёт (не в обучении)", "Индекс А vs Б": f"{diff:+.2f}", "Сигнал модели (5 игр + Б.Г. Чирва)": sig,
-            "Игр в серии": f"{pa['games_used']} vs {pb['games_used']}", "А: Серия (снизу вверх)": pa["dates"], "Б: Серия (снизу вверх)": pb["dates"],
-            "А: Стаб %": pa["stab"], "Б: Стаб %": pb["stab"], "А: Тренд посл.": f"{pa['trend']:+.1f}%", "Б: Тренд посл.": f"{pb['trend']:+.1f}%",
-            "А: ЗА<=35м %": pa["att_zone"], "Б: ЗА<=35м %": pb["att_zone"], "А: Штрафная %": pa["box"], "Б: Штрафная %": pb["box"],
-            "А: Линия (свеж.)": f"{pa['line']} ({pa['fresh_line']})м", "Б: Линия (свеж.)": f"{pb['line']} ({pb['fresh_line']})м",
+            "Дата": "",
+            "Команда А": pa["team"],
+            "Команда Б": pb["team"],
+            "Факт счёт": "",
+            "Проверка": "⏳ Ждёт дату и счёт (не в обучении)",
+            "Индекс А vs Б": f"{diff:+.2f}",
+            "Сигнал модели (5 игр + Б.Г. Чирва)": sig,
+            "Игр в серии": f"{pa['games_used']} vs {pb['games_used']}",
+            "А: Серия (снизу вверх)": pa["dates"],
+            "Б: Серия (снизу вверх)": pb["dates"],
+            "А: Стаб %": pa["stab"],
+            "Б: Стаб %": pb["stab"],
+            "А: Тренд посл.": f"{pa['trend']:+.1f}%",
+            "Б: Тренд посл.": f"{pb['trend']:+.1f}%",
+            "А: ЗА<=35м %": pa["att_zone"],
+            "Б: ЗА<=35м %": pb["att_zone"],
+            "А: Штрафная %": pa["box"],
+            "Б: Штрафная %": pb["box"],
+            "А: Линия (свеж.)": f"{pa['line']} ({pa['fresh_line']})м",
+            "Б: Линия (свеж.)": f"{pb['line']} ({pb['fresh_line']})м",
         }])
         df_holder["df"] = pd.concat([df_holder["df"], new_r], ignore_index=True)
         save_db()
