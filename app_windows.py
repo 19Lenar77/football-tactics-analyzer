@@ -697,7 +697,7 @@ class FootballTacticsApp:
             csv_files = []
             for name in names:
                 match = re.fullmatch(
-                    r"(?:.*/)?(main|cand_[1-5])_([1-5])\.csv",
+                    r"(?:.*/)?(main|cand_[1-6])_([1-6])\.csv",
                     name,
                     flags=re.IGNORECASE,
                 )
