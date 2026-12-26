@@ -370,7 +370,6 @@ def open_self_learning_dialog(app):
                 if not isinstance(item, dict) or item.get("sig") is None:
                     continue
                 raw_s = str(item.get("date", "")).strip()
-                # Автопочинка опечаток вида 19.1202026 -> 19.12.2026 или 28.112026 -> 28.11.2026
                 fixed_s = re.sub(r"^(\d{2})\.(\d{2})0?(20\d{2})$", r"\1.\2.\3", raw_s)
                 digits = re.sub(r"\D", "", fixed_s)
                 if len(digits) == 8:
@@ -422,7 +421,6 @@ def open_self_learning_dialog(app):
             "А: Линия (свеж.)": f"{res['ln_a']}м", "Б: Линия (свеж.)": f"{res['ln_b']}м",
         }
 
-        # Защита от дублирования: если эта пара без счёта (или с той же серией) уже есть — обновляем её
         df_cur = df_holder["df"]
         target_idx = None
         if not df_cur.empty and "Команда А" in df_cur.columns and "Команда Б" in df_cur.columns:
@@ -495,16 +493,16 @@ def open_self_learning_dialog(app):
             exp_df = df_holder["df"].copy()
             for col in exp_df.columns:
                 exp_df[col] = exp_df[col].astype(str).str.replace("Δ", "d", regex=False)
-                # Защита дробных чисел (3/4, 16.9) от автозамены на даты в Excel 2003
                 if col not in ("Дата", "Команда А", "Команда Б", "Сигнал модели (5 игр + Б.Г. Чирва)", "Итоговый комментарий", "Пошаговый разбор", "Проверка"):
                     exp_df[col] = exp_df[col].apply(lambda v: f"'{v}" if re.match(r"^[+-]?\d+[./]\d+$", v.strip()) else v)
             roles = ["verdict" if "✅" in str(x) else ("team_a" if "❌" in str(x) else "norm") for x in exp_df["Проверка"]]
             save_football_reports(exp_df, sp, sheet_name="База_Обучения", row_roles=roles)
             messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}.xls", parent=win)
+
     def import_scores_from_file():
         p = filedialog.askopenfilename(
             parent=win,
-            title="Выберите CSV или HTML/XLS файл с проставленными датами и счетами",
+            title="Выберите CSV или XLS файл с проставленными датами и счетами",
             filetypes=[("CSV / Excel 2003", "*.csv;*.xls;*.html"), ("Все файлы", "*.*")],
         )
         if not p:
@@ -547,7 +545,6 @@ def open_self_learning_dialog(app):
                 df_holder["df"].at[idx, "Факт счёт"] = sc_i
                 updated_cnt += 1
 
-        # Пересчёт статусов проверки по всей базе
         for i, r in df_holder["df"].iterrows():
             s_i = str(r.get("Факт счёт", "")).strip()
             d_i = str(r.get("Дата", "")).strip()
