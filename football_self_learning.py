@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import numpy as np
 import pandas as pd
-from flashscore_engine import analyze_series_dynamics, build_match_signature, compute_similarity_details
+from flashscore_engine import build_match_signature, compute_similarity_details
 from football_excel_2003 import save_football_reports
 
 def get_learning_db_path():
@@ -15,11 +15,42 @@ def get_learning_db_path():
         base_dir = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(base_dir, "football_self_learning_db.csv")
 
+def _compute_xt_and_sterility(df_match, raw_info):
+    """Слой 1–2: Ожидаемая угроза зон xT (Д. Самптер) и индекс стерильного владения (Андерсон-Салли / Рип)."""
+    gf, ga = -1, -1
+    if df_match is not None and len(df_match) > 0:
+        if "goals_for" in df_match.columns and "goals_against" in df_match.columns:
+            try:
+                gf = int(float(df_match["goals_for"].dropna().iloc[0]))
+                ga = int(float(df_match["goals_against"].dropna().iloc[0]))
+            except Exception:
+                gf, ga = -1, -1
+
+    if df_match is not None and len(df_match) > 0 and "field_x" in df_match.columns and "field_y" in df_match.columns:
+        xs = pd.to_numeric(df_match["field_x"], errors="coerce").fillna(52.5).values
+        ys = pd.to_numeric(df_match["field_y"], errors="coerce").fillna(34.0).values
+        xt_vals = np.full(len(xs), 0.012, dtype=float)
+        xt_vals[(xs >= 60.0) & (xs < 75.0)] = 0.025
+        xt_vals[(xs >= 75.0) & (xs < 88.5)] = 0.055
+        xt_vals[(xs >= 88.5) & ((ys < 20.0) | (ys > 48.0))] = 0.075
+        xt_vals[(xs >= 88.5) & (ys >= 20.0) & (ys <= 48.0)] = 0.180  # центр штрафной (85% голов по Чирве)
+        xt_vals[(xs >= 98.0) & (ys >= 25.0) & (ys <= 43.0)] = 0.280  # вратарская площадь
+        xt_score = round(float(np.mean(xt_vals)) * 100.0, 2)
+    else:
+        az = raw_info.get("att_zone_pct", 20.0)
+        bx = raw_info.get("box_pct", 5.0)
+        xt_score = round(1.2 + az * 0.055 + bx * 0.16, 2)
+
+    poss = raw_info.get("poss", 50.0)
+    box = max(raw_info.get("box_pct", 3.0), 0.8)
+    sterility_idx = round(poss / box, 1)
+    return xt_score, sterility_idx, gf, ga
+
 def recalculate_weights(hist_df):
     """Калибровка весов модели СТРОГО по строкам, где заполнены и Дата, и Факт счёт (X:Y)."""
-    w = {"w_stab": 0.35, "w_trend": 0.40, "w_danger": 1.00, "trap_line": 53.8, "bus_line": 47.5}
+    w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 53.8, "bus_line": 47.5}
     if hist_df is None or hist_df.empty or "Факт счёт" not in hist_df.columns:
-        return w, "Базовые веса каскада и Б.Г. Чирвы (в базе 0 завершённых матчей)"
+        return w, "Базовые веса (Чирва + Самптер xT + Голы по шагам + Годик) | 0 завершённых матчей"
 
     valid_mask = (
         hist_df["Дата"].astype(str).str.strip().ne("") &
@@ -28,203 +59,253 @@ def recalculate_weights(hist_df):
     played = hist_df[valid_mask].copy()
     n_p = len(played)
     if n_p < 3:
-        return w, f"Базовые веса каскада и Б.Г. Чирвы (учтено {n_p} игр — калибровка с 3 игр)"
+        return w, f"Базовые веса (учтено {n_p} игр — калибровка с 3 игр)"
 
-    tr_h = st_h = dg_h = 0
+    eff_h = dg_h = 0
     for _, r in played.iterrows():
         try:
             ga, gb = [int(x) for x in str(r["Факт счёт"]).split(":")]
-            ta = float(str(r["А: Тренд посл."]).replace("%", "").replace(",", "."))
-            tb = float(str(r["Б: Тренд посл."]).replace("%", "").replace(",", "."))
-            sa, sb = float(str(r["А: Стаб %"]).replace(",", ".")), float(str(r["Б: Стаб %"]).replace(",", "."))
-            da = float(str(r["А: ЗА<=35м %"]).replace(",", ".")) + 2.0 * float(str(r["А: Штрафная %"]).replace(",", "."))
-            db = float(str(r["Б: ЗА<=35м %"]).replace(",", ".")) + 2.0 * float(str(r["Б: Штрафная %"]).replace(",", "."))
-            if (ta > tb and ga >= gb) or (tb > ta and gb >= ga):
-                tr_h += 1
-            if (sa > sb and ga >= gb) or (sb > sa and gb >= ga):
-                st_h += 1
+            idx_v = float(str(r.get("Индекс А vs Б", "0")).replace("+", "").replace(",", "."))
+            da = float(str(r.get("А: ЗА<=35м %", "0")).replace(",", ".")) + 2.0 * float(str(r.get("А: Штрафная %", "0")).replace(",", "."))
+            db = float(str(r.get("Б: ЗА<=35м %", "0")).replace(",", ".")) + 2.0 * float(str(r.get("Б: Штрафная %", "0")).replace(",", "."))
+            if (idx_v > 0 and ga >= gb) or (idx_v < 0 and gb >= ga):
+                eff_h += 1
             if (da > db and ga >= gb) or (db > da and gb >= ga):
                 dg_h += 1
         except Exception:
             continue
 
     alpha = min(n_p / 20.0, 0.65)
-    acc_tr, acc_st, acc_dg = tr_h / n_p, st_h / n_p, dg_h / n_p
-    w["w_stab"] = round((1 - alpha) * 0.35 + alpha * (acc_st * 0.70), 2)
-    w["w_trend"] = round((1 - alpha) * 0.40 + alpha * (acc_tr * 0.75), 2)
-    w["w_danger"] = round((1 - alpha) * 1.00 + alpha * (acc_dg * 1.50), 2)
-    info = (
-        f"Обучено на {n_p} играх | Точность: "
-        f"Стаб={acc_st*100:.0f}% (вес {w['w_stab']}), "
-        f"Тренд={acc_tr*100:.0f}% (вес {w['w_trend']}), "
-        f"Зоны Чирвы={acc_dg*100:.0f}% (вес {w['w_danger']})"
-    )
+    acc_eff, acc_dg = eff_h / n_p, dg_h / n_p
+    w["w_eff"] = round((1 - alpha) * 1.00 + alpha * (acc_eff * 1.45), 2)
+    w["w_xt"] = round((1 - alpha) * 1.35 + alpha * (acc_dg * 1.80), 2)
+    info = f"Обучено на {n_p} играх | Точность (1Х/Х2): Индекс={acc_eff*100:.0f}% (вес {w['w_eff']}), Зоны/xT={acc_dg*100:.0f}% (вес {w['w_xt']})"
     return w, info
 
-def build_cascade_profile(items_list, w):
-    """ЭТАП 1: Внутренний каскад по одной команде (Фундамент 3 игры -> Уровень 4 -> Уровень 5)."""
+def analyze_team_steps(items_list, w):
+    """Разбор серии команды снизу вверх (3..5 игр) по 5 слоям: Чирва + Самптер xT + Стерильность + Годик + Реальные голы."""
     seq = sorted(items_list, key=lambda x: x["dt"])[-5:]
     n = len(seq)
-    raws = [m["sig"]["raw_info"] for m in seq]
 
-    # Шаг 1: Фундамент первых 3 матчей (М1 -> М2 -> М3)
-    s12, _, _ = compute_similarity_details(seq[0]["sig"], seq[1]["sig"])
-    s13, _, _ = compute_similarity_details(seq[0]["sig"], seq[2]["sig"])
-    s23, _, _ = compute_similarity_details(seq[1]["sig"], seq[2]["sig"])
-    fit_3 = (s13 + s23) / 2.0
-    stab = (s12 + fit_3) / 2.0
-    raw_trend = fit_3 - s12
+    dts = [m["dt"] for m in seq if m["dt"] != pd.Timestamp.min]
+    if len(dts) >= 2:
+        gaps = [(dts[i + 1] - dts[i]).days for i in range(len(dts) - 1) if (dts[i + 1] - dts[i]).days > 0]
+        avg_rest_days = round(float(np.mean(gaps)), 1) if gaps else 7.0
+    else:
+        avg_rest_days = 7.0
+    is_fatigued = (avg_rest_days <= 4.3 and n >= 4)
 
-    line = 0.25 * raws[0].get("avg_x", 52.5) + 0.35 * raws[1].get("avg_x", 52.5) + 0.40 * raws[2].get("avg_x", 52.5)
-    az = 0.25 * raws[0].get("att_zone_pct", 25.0) + 0.35 * raws[1].get("att_zone_pct", 25.0) + 0.40 * raws[2].get("att_zone_pct", 25.0)
-    box = 0.25 * raws[0].get("box_pct", 8.0) + 0.35 * raws[1].get("box_pct", 8.0) + 0.40 * raws[2].get("box_pct", 8.0)
-    poss = 0.25 * raws[0].get("poss", 50.0) + 0.35 * raws[1].get("poss", 50.0) + 0.40 * raws[2].get("poss", 50.0)
-    shots = 0.25 * raws[0].get("shots", 10.0) + 0.35 * raws[1].get("shots", 10.0) + 0.40 * raws[2].get("shots", 10.0)
+    step_records = []
+    for m in seq:
+        raw = m["sig"]["raw_info"]
+        xt_val, ster_val, gf, ga = _compute_xt_and_sterility(m.get("df"), raw)
+        az = raw.get("att_zone_pct", 0.0)
+        box = raw.get("box_pct", 0.0)
+        pps = raw.get("passes_per_shot", 40.0)
+        line = raw.get("avg_x", 52.5)
 
-    # Шаг 2 и 3: Последовательное наложение 4-й (М4) и 5-й (М5) игры
-    for idx in range(3, n):
-        fit_k = float(np.mean([compute_similarity_details(seq[j]["sig"], seq[idx]["sig"])[0] for j in range(idx)]))
-        raw_trend = 0.45 * raw_trend + 0.55 * (fit_k - stab)
-        stab = 0.65 * stab + 0.35 * fit_k
-        line = 0.55 * line + 0.45 * raws[idx].get("avg_x", 52.5)
-        az = 0.55 * az + 0.45 * raws[idx].get("att_zone_pct", 25.0)
-        box = 0.55 * box + 0.45 * raws[idx].get("box_pct", 8.0)
-        poss = 0.55 * poss + 0.45 * raws[idx].get("poss", 50.0)
-        shots = 0.55 * shots + 0.45 * raws[idx].get("shots", 10.0)
+        c1 = (az >= 16.0 or xt_val >= 3.2)
+        c2 = (box >= 3.2)
+        c3 = (pps <= 42.0) or (line <= 47.5 and pps <= 46.0)
+        passed = int(c1) + int(c2) + int(c3)
+        is_ok = (passed >= 2)
 
-    # Нормировка тренда по длине серии (чтобы 5 игр не раздували тренд сильнее 3 игр)
-    norm_trend = raw_trend * (3.0 / float(n))
-    thresh = {3: 2.4, 4: 1.9, 5: 1.5}.get(n, 2.4) + (0.6 if stab < 66.0 else 0.0)
-    fresh_line = float(np.mean([r.get("avg_x", 52.5) for r in raws[-2:]]))
+        goal_bonus = 0.0
+        if gf >= 0 and ga >= 0:
+            goal_bonus = w["w_goals"] * ((gf - ga) * 1.4 + (1.0 if gf >= 2 else (-0.8 if gf == 0 else 0.0)))
 
-    readiness = (
-        w["w_stab"] * (stab - 68.0) +
-        w["w_trend"] * norm_trend +
-        w["w_danger"] * (az * 0.16 + box * 0.40)
-    )
+        step_score = (
+            w["w_eff"] * (az * 0.85 + box * 2.1) +
+            w["w_xt"] * xt_val * 2.2 +
+            goal_bonus -
+            max(0.0, pps - 35.0) * 0.22 -
+            max(0.0, ster_val - 16.0) * 0.25
+        )
+        step_records.append({
+            "date": m["date"],
+            "team": m["team"],
+            "sig": m["sig"],
+            "raw": raw,
+            "xt": xt_val,
+            "sterility": ster_val,
+            "gf": gf,
+            "ga": ga,
+            "passed_cnt": passed,
+            "is_chirva": is_ok,
+            "score": round(float(step_score), 2),
+        })
+
     return {
         "team": seq[0]["team"],
-        "games_used": n,
+        "n": n,
         "dates": " -> ".join(m["date"] for m in seq),
-        "stab": round(stab, 1),
-        "trend": round(raw_trend, 1),
-        "line": round(line, 1),
-        "fresh_line": round(fresh_line, 1),
-        "att_zone": round(az, 1),
-        "box": round(box, 1),
-        "poss": round(poss, 1),
-        "shots": round(shots, 1),
-        "thresh": round(thresh, 2),
-        "readiness": round(readiness, 2),
+        "rest_days": avg_rest_days,
+        "fatigued": is_fatigued,
+        "steps": step_records,
     }
+def evaluate_positional_matrix(prof_a, prof_b, w):
+    """Сравнение строго по хронологическим шагам (снизу вверх) + Сверка голов + Матрица 4 сценариев."""
+    steps_a, steps_b = prof_a["steps"], prof_b["steps"]
+    k_len = min(len(steps_a), len(steps_b))
+    sub_a, sub_b = steps_a[-k_len:], steps_b[-k_len:]
 
-def evaluate_match_prediction(pa, pb, w):
-    """ЭТАП 2: Сравнение готовых каскадных профилей и формирование итогового комментария."""
-    diff = round(pa["readiness"] - pb["readiness"], 2)
-    req_t = max(pa["thresh"], pb["thresh"])
+    w_steps = np.linspace(0.65, 1.35, k_len)
+    w_steps = w_steps / np.sum(w_steps)
 
-    # Коррекция на подавляющий перевес в опасных зонах Б.Г. Чирвы (при стабильности >= 74%)
-    danger_a = pa["att_zone"] + 2.0 * pa["box"]
-    danger_b = pb["att_zone"] + 2.0 * pb["box"]
-    if pa["stab"] >= 74.0 and danger_a >= danger_b * 1.45 and diff < req_t:
-        diff = round(max(diff, req_t + 0.15), 2)
-    elif pb["stab"] >= 74.0 and danger_b >= danger_a * 1.45 and diff > -req_t:
-        diff = round(min(diff, -req_t - 0.15), 2)
+    sc_a = sc_b = 0.0
+    ch_a = sum(1 for s in sub_a if s["is_chirva"])
+    ch_b = sum(1 for s in sub_b if s["is_chirva"])
+    step_lines = []
 
-    # Оценка тотала по зонам опасности Б.Г. Чирвы
-    if pa["att_zone"] >= 25.0 and pb["att_zone"] >= 25.0 and pa["box"] >= 9.0 and pb["box"] >= 9.0:
-        tot_h = "ТБ 2.5 (открытая игра с высокой плотностью в штрафной)"
-    elif (pa["att_zone"] <= 8.0 and pa["box"] <= 3.5) or (pb["att_zone"] <= 8.0 and pb["box"] <= 3.5):
-        tot_h = "ТМ 2.5 (низкая плотность в зоне атаки и штрафной)"
+    gf_list_a, ga_list_a = [], []
+    gf_list_b, ga_list_b = [], []
+
+    for k in range(k_len):
+        sa, sb, wk = sub_a[k], sub_b[k], w_steps[k]
+        sim_ab, _, _ = compute_similarity_details(sa["sig"], sb["sig"])
+        sc_a += wk * sa["score"]
+        sc_b += wk * sb["score"]
+
+        sc_str_a = f" ({sa['gf']}:{sa['ga']})" if sa["gf"] >= 0 else ""
+        sc_str_b = f" ({sb['gf']}:{sb['ga']})" if sb["gf"] >= 0 else ""
+        if sa["gf"] >= 0:
+            gf_list_a.append(sa["gf"])
+            ga_list_a.append(sa["ga"])
+        if sb["gf"] >= 0:
+            gf_list_b.append(sb["gf"])
+            ga_list_b.append(sb["ga"])
+
+        step_lines.append(
+            f"Ш{k+1} ({sa['date']}{sc_str_a} vs {sb['date']}{sc_str_b}): "
+            f"А={sa['score']:.1f}[{'Ч'+str(sa['passed_cnt'])+'/3' if sa['is_chirva'] else 'С'+str(sa['passed_cnt'])+'/3'}, xT {sa['xt']}] | "
+            f"Б={sb['score']:.1f}[{'Ч'+str(sb['passed_cnt'])+'/3' if sb['is_chirva'] else 'С'+str(sb['passed_cnt'])+'/3'}, xT {sb['xt']}] | Сходство {sim_ab:.0f}%"
+        )
+
+    net = round(sc_a - sc_b, 2)
+    ta, tb = prof_a["team"], prof_b["team"]
+
+    effs_a = [s["score"] for s in sub_a]
+    effs_b = [s["score"] for s in sub_b]
+    tr_a = round(float(np.mean(effs_a[-2:]) - np.mean(effs_a[:-2])), 1) if k_len >= 3 else 0.0
+    tr_b = round(float(np.mean(effs_b[-2:]) - np.mean(effs_b[:-2])), 1) if k_len >= 3 else 0.0
+
+    wa = lambda arr, key, d: round(float(sum(wk * s["raw"].get(key, d) for wk, s in zip(w_steps, arr))), 1)
+    az_a, az_b = wa(sub_a, "att_zone_pct", 20.0), wa(sub_b, "att_zone_pct", 20.0)
+    bx_a, bx_b = wa(sub_a, "box_pct", 5.0), wa(sub_b, "box_pct", 5.0)
+    ln_a, ln_b = wa(sub_a, "avg_x", 52.5), wa(sub_b, "avg_x", 52.5)
+    xt_a = round(float(sum(wk * s["xt"] for wk, s in zip(w_steps, sub_a))), 2)
+    xt_b = round(float(sum(wk * s["xt"] for wk, s in zip(w_steps, sub_b))), 2)
+    st_a = round(float(sum(wk * s["sterility"] for wk, s in zip(w_steps, sub_a))), 1)
+    st_b = round(float(sum(wk * s["sterility"] for wk, s in zip(w_steps, sub_b))), 1)
+
+    avg_gf_a = round(float(np.mean(gf_list_a)), 2) if gf_list_a else -1.0
+    avg_gf_b = round(float(np.mean(gf_list_b)), 2) if gf_list_b else -1.0
+    low_finishing_a = (avg_gf_a >= 0 and avg_gf_a <= 1.1 and xt_a >= 2.7)
+    low_finishing_b = (avg_gf_b >= 0 and avg_gf_b <= 1.1 and xt_b >= 2.7)
+    goals_note = ""
+    if avg_gf_a >= 0 and avg_gf_b >= 0:
+        goals_note = f" Голы/матч на шагах: {ta} {avg_gf_a} (проп. {np.mean(ga_list_a):.2f}) vs {tb} {avg_gf_b} (проп. {np.mean(ga_list_b):.2f})."
+
+    trap_a = (ln_a >= w["trap_line"] and bx_a <= 3.8 and st_a >= 16.5 and ln_b <= w["bus_line"])
+    trap_b = (ln_b >= w["trap_line"] and bx_b <= 3.8 and st_b >= 16.5 and ln_a <= w["bus_line"])
+
+    if xt_a >= 3.6 and xt_b >= 3.6 and bx_a >= 6.0 and bx_b >= 6.0:
+        tot_h = "ТБ 2.5 (высокий xT у обеих сторон)"
+    elif (xt_a <= 2.3 and bx_a <= 3.2) or (xt_b <= 2.3 and bx_b <= 3.2):
+        tot_h = "ТМ 2.5 (низкий xT и слабое проникновение в штрафную)"
     else:
         tot_h = "Умеренный тотал (2–3 гола)"
 
-    trap_a = (pa["line"] >= w["trap_line"] and pa["box"] <= 4.0 and (pb["line"] <= w["bus_line"] or pb["fresh_line"] <= w["bus_line"]))
-    trap_b = (pb["line"] >= w["trap_line"] and pb["box"] <= 4.0 and (pa["line"] <= w["bus_line"] or pa["fresh_line"] <= w["bus_line"]))
-    low_block = (
-        (pb["fresh_line"] <= 46.8 and pb["poss"] <= 43.0 and pa["shots"] <= 11.0 and pa["line"] < w["trap_line"]) or
-        (pa["fresh_line"] <= 46.8 and pa["poss"] <= 43.0 and pb["shots"] <= 11.0 and pb["line"] < w["trap_line"])
-    )
+    sys_a = (ch_a >= (k_len + 1) // 2)
+    sys_b = (ch_b >= (k_len + 1) // 2)
 
     if trap_a:
-        sig = f"⚠️ Ловушка высокой линии {pa['team']} -> Х2 ({pb['team']}) | {tot_h}"
-        comment = (
-            f"Фаворит по контратакам: {pb['team']} (Х2) | Аутсайдер: {pa['team']}. "
-            f"{pa['team']} задирает линию ({pa['line']}м) при слабой штрафной ({pa['box']}%), "
-            f"{pb['team']} поймает на контратаках из низкого блока. {tot_h}."
-        )
+        sig = f"⚠️ Ловушка стерильной линии {ta} -> Х2 ({tb}) | {tot_h}"
+        cmt = f"Фаворит по контратакам: {tb} (Х2) | Аутсайдер: {ta}. {ta} играет слишком высоко ({ln_a}м) со стерильным владением (инд. {st_a}).{goals_note} {tot_h}."
     elif trap_b:
-        sig = f"⚠️ Ловушка высокой линии {pb['team']} -> 1Х ({pa['team']}) | {tot_h}"
-        comment = (
-            f"Фаворит по контратакам: {pa['team']} (1Х) | Аутсайдер: {pb['team']}. "
-            f"{pb['team']} играет слишком высоко ({pb['line']}м) без остроты в штрафной ({pb['box']}%). {tot_h}."
-        )
-    elif low_block:
-        fav = pa["team"] if diff >= 0 else pb["team"]
-        und = pb["team"] if diff >= 0 else pa["team"]
-        side = f"1Х ({pa['team']})" if diff >= 0 else f"Х2 ({pb['team']})"
-        sig = f"Закрытый матч: {side} | {tot_h}"
-        comment = (
-            f"Закрытая игра: небольшой перевес {fav} ({side}), {und} действует компактным низким блоком. "
-            f"Высока вероятность ничьей / низового счёта. {tot_h}."
-        )
-    elif abs(diff) < req_t:
-        sig = f"⏭ Равны / Пропуск (|Δ| {abs(diff):.2f} < порог {req_t}) | {tot_h}"
-        comment = (
-            f"Команды равны по итогам каскада (разница {diff:+.2f} меньше порога {req_t} при серии {pa['games_used']} vs {pb['games_used']} игр). "
-            f"Явного фаворита и аутсайдера нет — исход лучше пропустить. {tot_h}."
-        )
-    elif diff >= req_t:
-        sig = f"✅ Перевес {pa['team']} (П1 / 1Х) | {tot_h}"
-        comment = (
-            f"Фаворит: {pa['team']} (П1 / 1Х) | Аутсайдер: {pb['team']}. "
-            f"Перевес {pa['team']} по итогам каскада ({pa['readiness']:+.2f} против {pb['readiness']:+.2f}): "
-            f"стаб. {pa['stab']}%, ЗА<=35м {pa['att_zone']}%, штр. {pa['box']}%. {tot_h}."
-        )
+        sig = f"⚠️ Ловушка стерильной линии {tb} -> 1Х ({ta}) | {tot_h}"
+        cmt = f"Фаворит по контратакам: {ta} (1Х) | Аутсайдер: {tb}. {tb} задирает линию ({ln_b}м) со стерильным контролем (инд. {st_b}).{goals_note} {tot_h}."
+    elif sys_a and not sys_b and net >= 3.0:
+        need_hedge = (tr_a < -8.0 or prof_a["fatigued"] or low_finishing_a)
+        caution = "1Х (страховка: спад/низкая реализация)" if need_hedge else "П1 / 1Х"
+        sig = f"✅ Сценарий 1: Фаворит {ta} ({caution}) | {tot_h}"
+        cmt = f"Фаворит: {ta} ({caution}) | Аутсайдер: {tb}. Системность: {ta} {ch_a}/{k_len} (xT {xt_a}) против слома {tb} {ch_b}/{k_len} (xT {xt_b}), Δ={net:+.2f}.{goals_note} {tot_h}."
+    elif sys_b and not sys_a and net <= -3.0:
+        need_hedge = (tr_b < -8.0 or prof_b["fatigued"] or low_finishing_b)
+        caution = "Х2 (страховка: спад/низкая реализация)" if need_hedge else "П2 / Х2"
+        sig = f"✅ Сценарий 2: Фаворит {tb} ({caution}) | {tot_h}"
+        cmt = f"Фаворит: {tb} ({caution}) | Аутсайдер: {ta}. Системность: {tb} {ch_b}/{k_len} (xT {xt_b}) против слома {ta} {ch_a}/{k_len} (xT {xt_a}), Δ={net:+.2f}.{goals_note} {tot_h}."
+    elif sys_a and sys_b:
+        if net >= 4.5:
+            caution = "1Х" if (tr_a < -8.0 or prof_a["fatigued"] or low_finishing_a) else "П1 / 1Х"
+            sig = f"✅ Сценарий 3: Фаворит {ta} ({caution}) | {tot_h}"
+            cmt = f"Фаворит: {ta} ({caution}) | Аутсайдер: {tb}. Обе системные ({ch_a}/{k_len} vs {ch_b}/{k_len}), {ta} выше по xT ({xt_a} vs {xt_b}, Δ={net:+.2f}).{goals_note} {tot_h}."
+        elif net <= -4.5:
+            caution = "Х2" if (tr_b < -8.0 or prof_b["fatigued"] or low_finishing_b) else "П2 / Х2"
+            sig = f"✅ Сценарий 3: Фаворит {tb} ({caution}) | {tot_h}"
+            cmt = f"Фаворит: {tb} ({caution}) | Аутсайдер: {ta}. Обе системные ({ch_a}/{k_len} vs {ch_b}/{k_len}), {tb} выше по xT ({xt_b} vs {xt_a}, Δ={net:+.2f}).{goals_note} {tot_h}."
+        elif abs(net) <= 2.5 and xt_a <= 2.6 and xt_b <= 2.6:
+            sig = f"🤝 Сценарий 3Н: Прямой маркер НИЧЬИ (Х) (Δ={net:+.2f}) | {tot_h}"
+            cmt = f"Равны (высокая вероятность НИЧЬИ Х): обе команды системные ({ch_a}/{k_len} vs {ch_b}/{k_len}), узкий разброс Δ={net:+.2f} и низкая голевая угроза xT ({xt_a} vs {xt_b}).{goals_note} {tot_h}."
+        else:
+            sig = f"⏭ Сценарий 3: Равны (Δ={net:+.2f}) | {tot_h}"
+            cmt = f"Команды равны: обе держат модель ({ch_a}/{k_len} vs {ch_b}/{k_len}), разница минимальна (Δ={net:+.2f}). Явного фаворита нет.{goals_note} {tot_h}."
     else:
-        sig = f"✅ Перевес {pb['team']} (П2 / Х2) | {tot_h}"
-        comment = (
-            f"Фаворит: {pb['team']} (П2 / Х2) | Аутсайдер: {pa['team']}. "
-            f"Перевес {pb['team']} по итогам каскада ({pb['readiness']:+.2f} против {pa['readiness']:+.2f}): "
-            f"стаб. {pb['stab']}%, ЗА<=35м {pb['att_zone']}%, штр. {pb['box']}%. {tot_h}."
-        )
+        if abs(net) >= 8.0:
+            fav = ta if net > 0 else tb
+            und = tb if net > 0 else ta
+            side = "1Х" if net > 0 else "Х2"
+            sig = f"⚖ Сценарий 4А: Осторожный фаворит {fav} ({side}) | {tot_h}"
+            cmt = f"Осторожный фаворит: {fav} ({side}) | Аутсайдер: {und}. Обе сбоят по шаблону, но {fav} имеет крупный перевес дистанции (Δ={net:+.2f}, xT {xt_a} vs {xt_b}).{goals_note} {tot_h}."
+        else:
+            sig = f"⛔ Сценарий 4Б: Полный пропуск (слом у обеих) | {tot_h}"
+            cmt = f"Равны / Хаос: явного фаворита и аутсайдера нет ({ch_a}/{k_len} vs {ch_b}/{k_len}, Δ={net:+.2f}). Исход пропускаем.{goals_note} {tot_h}."
 
-    return diff, sig, comment
+    return {
+        "diff": net, "sig": sig, "comment": cmt, "steps_detail": " || ".join(step_lines),
+        "az_a": az_a, "az_b": az_b, "bx_a": bx_a, "bx_b": bx_b,
+        "xt_a": xt_a, "xt_b": xt_b, "ln_a": ln_a, "ln_b": ln_b,
+        "tr_a": f"{tr_a:+.1f}", "tr_b": f"{tr_b:+.1f}",
+        "stab_a": f"{ch_a}/{k_len}", "stab_b": f"{ch_b}/{k_len}",
+    }
 def open_self_learning_dialog(app):
     db_path = get_learning_db_path()
     win = tk.Toplevel(app.root)
-    win.title("🧠 Динамическая таблица самообучения (Каскад 3->4->5 + Б.Г. Чирва)")
+    win.title("🧠 Динамическая таблица самообучения (Чирва + Самптер xT + Голы по шагам + Годик)")
     sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-    win.geometry(f"{min(1320, int(sw * 0.96))}x{min(790, int(sh * 0.89))}")
+    win.geometry(f"{min(1340, int(sw * 0.96))}x{min(800, int(sh * 0.90))}")
     win.configure(bg="#18191c")
 
     calib_var = tk.StringVar(value="")
     score_var = tk.StringVar(value="")
     mdate_var = tk.StringVar(value="")
-    df_holder = {"df": pd.read_csv(db_path, sep=";", encoding="utf-8-sig", dtype=str, keep_default_na=False) if os.path.exists(db_path) else pd.DataFrame()}
+    raw_df = pd.read_csv(db_path, sep=";", encoding="utf-8-sig", dtype=str, keep_default_na=False) if os.path.exists(db_path) else pd.DataFrame()
+    if not raw_df.empty:
+        raw_df = raw_df.fillna("").replace({"nan": "", "NaN": ""})
+    df_holder = {"df": raw_df}
 
     top = tk.Frame(win, bg="#202225", padx=12, pady=8)
     top.pack(fill=tk.X)
-    tk.Label(top, text="🧠 КАСКАДНЫЙ АНАЛИЗ (3->4->5 ИГР) И САМООБУЧЕНИЕ", bg="#202225", fg="#c084fc", font=("Arial", 11, "bold")).pack(side=tk.LEFT)
+    tk.Label(top, text="🧠 ПОШАГОВЫЙ АНАЛИЗ (СНИЗУ ВВЕРХ) + МАТРИЦА 4 СЦЕНАРИЕВ", bg="#202225", fg="#c084fc", font=("Arial", 10, "bold")).pack(side=tk.LEFT)
     tk.Label(top, textvariable=calib_var, bg="#202225", fg="#3ba55c", font=("Arial", 9, "bold")).pack(side=tk.RIGHT)
 
     bar = tk.Frame(win, bg="#282b30", padx=12, pady=8)
     bar.pack(fill=tk.X)
 
-    cols = ("dt", "ta", "tb", "sc", "chk", "idx", "sig", "cmt", "da", "db", "st", "az", "ln")
+    cols = ("dt", "ta", "tb", "sc", "chk", "idx", "sig", "cmt", "da", "db", "xt", "az", "ln")
     tf = tk.Frame(win, bg="#18191c")
     tf.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
-    tree = ttk.Treeview(tf, columns=cols, show="headings", height=18)
+    tree = ttk.Treeview(tf, columns=cols, show="headings", height=17)
     heads = [
         ("dt", "Дата", 80), ("ta", "Команда А", 120), ("tb", "Команда Б", 120), ("sc", "Счёт", 50),
-        ("chk", "Статус / Проверка", 145), ("idx", "Δ Индекс", 65), ("sig", "Сигнал модели", 250),
-        ("cmt", "Итоговый комментарий (Фаворит / Аутсайдер / Равны)", 360),
-        ("da", "Каскад А (снизу вверх)", 150), ("db", "Каскад Б (снизу вверх)", 150),
-        ("st", "Стаб (Тренд)", 105), ("az", "ЗА / Штр %", 105), ("ln", "Линия м", 95),
+        ("chk", "Статус / Проверка", 145), ("idx", "Δ Шагов", 65), ("sig", "Сигнал матрицы", 250),
+        ("cmt", "Итоговый комментарий (Фаворит / Аутсайдер / Ничья)", 360),
+        ("da", "Серия А (снизу вверх)", 150), ("db", "Серия Б (снизу вверх)", 150),
+        ("xt", "xT (Чирва шаги)", 110), ("az", "ЗА / Штр %", 105), ("ln", "Линия м", 90),
     ]
     for c, t, w in heads:
         tree.heading(c, text=t)
-        tree.column(c, width=w, anchor="center" if c in ("dt", "sc", "idx", "st", "az", "ln") else "w")
+        tree.column(c, width=w, anchor="center" if c in ("dt", "sc", "idx", "xt", "az", "ln") else "w")
     ysb = ttk.Scrollbar(tf, orient="vertical", command=tree.yview)
     xsb = ttk.Scrollbar(tf, orient="horizontal", command=tree.xview)
     tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
@@ -234,7 +315,7 @@ def open_self_learning_dialog(app):
     tf.rowconfigure(0, weight=1)
     tf.columnconfigure(0, weight=1)
 
-    comment_box = tk.Text(win, height=3, bg="#202225", fg="#facc15", font=("Arial", 9, "bold"), wrap=tk.WORD, padx=10, pady=6)
+    comment_box = tk.Text(win, height=4, bg="#202225", fg="#facc15", font=("Arial", 9, "bold"), wrap=tk.WORD, padx=10, pady=6)
     comment_box.pack(fill=tk.X, padx=10, pady=(0, 8))
 
     def on_select(event):
@@ -246,8 +327,10 @@ def open_self_learning_dialog(app):
             r = df_holder["df"].iloc[idx]
             mdate_var.set(r.get("Дата", ""))
             score_var.set(r.get("Факт счёт", ""))
+            txt = r.get("Итоговый комментарий", "")
+            steps_txt = r.get("Пошаговый разбор", "")
             comment_box.delete("1.0", tk.END)
-            comment_box.insert("1.0", r.get("Итоговый комментарий", r.get("Сигнал модели (5 игр + Б.Г. Чирва)", "")))
+            comment_box.insert("1.0", f"{txt}\n{steps_txt}" if steps_txt else txt)
 
     tree.bind("<<TreeviewSelect>>", on_select)
 
@@ -265,14 +348,14 @@ def open_self_learning_dialog(app):
                 r.get("Проверка", ""), r.get("Индекс А vs Б", ""), r.get("Сигнал модели (5 игр + Б.Г. Чирва)", ""),
                 r.get("Итоговый комментарий", ""),
                 r.get("А: Серия (снизу вверх)", ""), r.get("Б: Серия (снизу вверх)", ""),
-                f"{r.get('А: Стаб %', '')}% ({r.get('А: Тренд посл.', '')}) / {r.get('Б: Стаб %', '')}% ({r.get('Б: Тренд посл.', '')})",
+                f"{r.get('А: xT', '')} ({r.get('А: Стаб %', '')}) / {r.get('Б: xT', '')} ({r.get('Б: Стаб %', '')})",
                 f"{r.get('А: ЗА<=35м %', '')}/{r.get('А: Штрафная %', '')} vs {r.get('Б: ЗА<=35м %', '')}/{r.get('Б: Штрафная %', '')}",
                 f"{r.get('А: Линия (свеж.)', '')} | {r.get('Б: Линия (свеж.)', '')}",
             ))
+
     def save_db():
         df_holder["df"].to_csv(db_path, index=False, sep=";", encoding="utf-8-sig")
         refresh_view()
-
     def add_current_from_app():
         main_blk = getattr(app, "main_block", None)
         cand_blks = getattr(app, "cand_blocks", [])
@@ -294,52 +377,46 @@ def open_self_learning_dialog(app):
                     "dt": dt_o,
                     "date": dt_s,
                     "team": item.get("team", blk.team_name or sid),
+                    "df": item.get("df"),
                     "sig": item["sig"],
                 })
 
         if len(slots["main"]) < 3 or len(slots["cand_1"]) < 3:
             messagebox.showwarning(
                 "Недостаточно матчей",
-                f"Для каскадного расчёта нужно от 3 до 5 загруженных матчей у каждой команды.\n"
+                f"Для пошагового расчёта нужно от 3 до 5 загруженных матчей у каждой команды.\n"
                 f"Сейчас готово: Команда А — {len(slots['main'])} игр, Команда Б — {len(slots['cand_1'])} игр.",
                 parent=win,
             )
             return
 
         w, _ = recalculate_weights(df_holder["df"])
-        pa = build_cascade_profile(slots["main"], w)
-        pb = build_cascade_profile(slots["cand_1"], w)
-        diff, sig, comment = evaluate_match_prediction(pa, pb, w)
+        pa = analyze_team_steps(slots["main"], w)
+        pb = analyze_team_steps(slots["cand_1"], w)
+        res = evaluate_positional_matrix(pa, pb, w)
 
         new_r = pd.DataFrame([{
-            "Дата": "",
-            "Команда А": pa["team"],
-            "Команда Б": pb["team"],
-            "Факт счёт": "",
+            "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
             "Проверка": "⏳ Ждёт дату и счёт (не в обучении)",
-            "Индекс А vs Б": f"{diff:+.2f}",
-            "Сигнал модели (5 игр + Б.Г. Чирва)": sig,
-            "Итоговый комментарий": comment,
-            "Игр в серии": f"{pa['games_used']} vs {pb['games_used']}",
-            "А: Серия (снизу вверх)": pa["dates"],
-            "Б: Серия (снизу вверх)": pb["dates"],
-            "А: Стаб %": pa["stab"],
-            "Б: Стаб %": pb["stab"],
-            "А: Тренд посл.": f"{pa['trend']:+.1f}%",
-            "Б: Тренд посл.": f"{pb['trend']:+.1f}%",
-            "А: ЗА<=35м %": pa["att_zone"],
-            "Б: ЗА<=35м %": pb["att_zone"],
-            "А: Штрафная %": pa["box"],
-            "Б: Штрафная %": pb["box"],
-            "А: Линия (свеж.)": f"{pa['line']} ({pa['fresh_line']})м",
-            "Б: Линия (свеж.)": f"{pb['line']} ({pb['fresh_line']})м",
+            "Индекс А vs Б": f"{res['diff']:+.2f}",
+            "Сигнал модели (5 игр + Б.Г. Чирва)": res["sig"],
+            "Итоговый комментарий": res["comment"],
+            "Пошаговый разбор": res["steps_detail"],
+            "Игр в серии": f"{pa['n']} vs {pb['n']}",
+            "А: Серия (снизу вверх)": pa["dates"], "Б: Серия (снизу вверх)": pb["dates"],
+            "А: xT": res["xt_a"], "Б: xT": res["xt_b"],
+            "А: Стаб %": res["stab_a"], "Б: Стаб %": res["stab_b"],
+            "А: Тренд посл.": res["tr_a"], "Б: Тренд посл.": res["tr_b"],
+            "А: ЗА<=35м %": res["az_a"], "Б: ЗА<=35м %": res["az_b"],
+            "А: Штрафная %": res["bx_a"], "Б: Штрафная %": res["bx_b"],
+            "А: Линия (свеж.)": f"{res['ln_a']}м", "Б: Линия (свеж.)": f"{res['ln_b']}м",
         }])
-        df_holder["df"] = pd.concat([df_holder["df"], new_r], ignore_index=True)
+        df_holder["df"] = pd.concat([df_holder["df"], new_r], ignore_index=True).fillna("")
         save_db()
         last_iid = str(len(df_holder["df"]) - 1)
         tree.selection_set(last_iid)
         comment_box.delete("1.0", tk.END)
-        comment_box.insert("1.0", comment)
+        comment_box.insert("1.0", f"{res['comment']}\n{res['steps_detail']}")
 
     def apply_score():
         sel = tree.selection()
@@ -360,8 +437,10 @@ def open_self_learning_dialog(app):
             sig_i = str(r.get("Сигнал модели (5 игр + Б.Г. Чирва)", ""))
             if d_i and re.fullmatch(r"\d+:\d+", s_i):
                 ga, gb = [int(x) for x in s_i.split(":")]
-                if "Пропуск" in sig_i or "пропуск" in sig_i:
+                if "пропуск" in sig_i.lower():
                     df_holder["df"].at[i, "Проверка"] = "⏭ Отфильтрован"
+                elif "НИЧЬИ (Х)" in sig_i:
+                    df_holder["df"].at[i, "Проверка"] = "✅ Совпал (Ничья Х)" if ga == gb else "❌ Не совпал"
                 elif (str(r.get("Команда А", "")) in sig_i and ga >= gb) or (str(r.get("Команда Б", "")) in sig_i and gb >= ga):
                     df_holder["df"].at[i, "Проверка"] = "✅ Совпал (1Х/Х2)"
                 else:
@@ -380,19 +459,6 @@ def open_self_learning_dialog(app):
         df_holder["df"] = df_holder["df"].drop(index=[int(x) for x in sel]).reset_index(drop=True)
         save_db()
 
-    def import_colab_db():
-        p = filedialog.askopenfilename(parent=win, title="Выберите CSV-базу из Google Colab", filetypes=[("CSV", "*.csv")])
-        if not p:
-            return
-        for enc in ("utf-8-sig", "cp1251", "utf-8"):
-            try:
-                imp = pd.read_csv(p, sep=";", encoding=enc, dtype=str, keep_default_na=False)
-                df_holder["df"] = pd.concat([df_holder["df"], imp], ignore_index=True).drop_duplicates(subset=["Дата", "Команда А", "Команда Б"], keep="last").reset_index(drop=True)
-                save_db()
-                return
-            except Exception:
-                continue
-
     def export_xls_db():
         if df_holder["df"].empty:
             return
@@ -409,7 +475,6 @@ def open_self_learning_dialog(app):
     tk.Entry(bar, textvariable=score_var, width=6, bg="#1e2124", fg="white", insertbackground="white", exportselection=False).pack(side=tk.LEFT, padx=(3, 6))
     tk.Button(bar, text="💾 Записать дату и счёт", bg="#3ba55c", fg="white", font=("Arial", 8, "bold"), command=apply_score).pack(side=tk.LEFT, padx=3)
     tk.Button(bar, text="🗑 Удалить выбранное", bg="#ed4245", fg="white", font=("Arial", 8, "bold"), command=delete_selected).pack(side=tk.LEFT, padx=4)
-    tk.Button(bar, text="📂 Импорт из Colab", bg="#4f545c", fg="white", font=("Arial", 8), command=import_colab_db).pack(side=tk.LEFT, padx=3)
     tk.Button(bar, text="📊 В Excel 2003 (.xls)", bg="#faa61a", fg="#18191c", font=("Arial", 8, "bold"), command=export_xls_db).pack(side=tk.RIGHT)
 
     refresh_view()
