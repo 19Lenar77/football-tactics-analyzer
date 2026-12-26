@@ -501,6 +501,72 @@ def open_self_learning_dialog(app):
             roles = ["verdict" if "✅" in str(x) else ("team_a" if "❌" in str(x) else "norm") for x in exp_df["Проверка"]]
             save_football_reports(exp_df, sp, sheet_name="База_Обучения", row_roles=roles)
             messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}.xls", parent=win)
+    def import_scores_from_file():
+        p = filedialog.askopenfilename(
+            parent=win,
+            title="Выберите CSV или HTML/XLS файл с проставленными датами и счетами",
+            filetypes=[("CSV / Excel 2003", "*.csv;*.xls;*.html"), ("Все файлы", "*.*")],
+        )
+        if not p:
+            return
+        imp = None
+        if p.lower().endswith((".xls", ".html", ".htm")):
+            try:
+                tables = pd.read_html(p, encoding="utf-8")
+                if tables:
+                    imp = tables[0].astype(str)
+            except Exception:
+                imp = None
+        if imp is None:
+            for enc in ("utf-8-sig", "cp1251", "utf-8"):
+                try:
+                    imp = pd.read_csv(p, sep=";", encoding=enc, dtype=str, keep_default_na=False)
+                    break
+                except Exception:
+                    continue
+        if imp is None or imp.empty or "Команда А" not in imp.columns or "Факт счёт" not in imp.columns:
+            messagebox.showwarning("Ошибка формата", "В файле не найдены столбцы «Команда А», «Команда Б» и «Факт счёт».", parent=win)
+            return
+
+        imp = imp.fillna("").replace({"nan": "", "NaN": ""})
+        updated_cnt = 0
+        for _, r_imp in imp.iterrows():
+            ta_i = str(r_imp.get("Команда А", "")).strip()
+            tb_i = str(r_imp.get("Команда Б", "")).strip()
+            dt_i = str(r_imp.get("Дата", "")).strip()
+            sc_i = str(r_imp.get("Факт счёт", "")).strip().replace("-", ":")
+            if not ta_i or not tb_i or not dt_i or not re.fullmatch(r"\d+:\d+", sc_i):
+                continue
+            mask = (
+                (df_holder["df"]["Команда А"].astype(str).str.strip() == ta_i) &
+                (df_holder["df"]["Команда Б"].astype(str).str.strip() == tb_i)
+            )
+            if mask.any():
+                idx = df_holder["df"][mask].index[-1]
+                df_holder["df"].at[idx, "Дата"] = dt_i
+                df_holder["df"].at[idx, "Факт счёт"] = sc_i
+                updated_cnt += 1
+
+        # Пересчёт статусов проверки по всей базе
+        for i, r in df_holder["df"].iterrows():
+            s_i = str(r.get("Факт счёт", "")).strip()
+            d_i = str(r.get("Дата", "")).strip()
+            sig_i = str(r.get("Сигнал модели (5 игр + Б.Г. Чирва)", ""))
+            if d_i and re.fullmatch(r"\d+:\d+", s_i):
+                ga, gb = [int(x) for x in s_i.split(":")]
+                if "пропуск" in sig_i.lower():
+                    df_holder["df"].at[i, "Проверка"] = "⏭ Отфильтрован"
+                elif "НИЧЬИ (Х)" in sig_i:
+                    df_holder["df"].at[i, "Проверка"] = "✅ Совпал (Ничья Х)" if ga == gb else "❌ Не совпал"
+                elif (str(r.get("Команда А", "")) in sig_i and ga >= gb) or (str(r.get("Команда Б", "")) in sig_i and gb >= ga):
+                    df_holder["df"].at[i, "Проверка"] = "✅ Совпал (1Х/Х2)"
+                else:
+                    df_holder["df"].at[i, "Проверка"] = "❌ Не совпал"
+            else:
+                df_holder["df"].at[i, "Проверка"] = "⏳ Ждёт дату и счёт (не в обучении)"
+
+        save_db()
+        messagebox.showinfo("Импорт завершён", f"Обновлено завершённых матчей: {updated_cnt}. Веса обучения пересчитаны.", parent=win)
 
     tk.Button(bar, text="➕ Рассчитать текущие 2 команды", bg="#5865f2", fg="white", font=("Arial", 8, "bold"), command=add_current_from_app).pack(side=tk.LEFT, padx=(0, 8))
     tk.Label(bar, text="Дата игры:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
@@ -510,5 +576,6 @@ def open_self_learning_dialog(app):
     tk.Button(bar, text="💾 Записать дату и счёт", bg="#3ba55c", fg="white", font=("Arial", 8, "bold"), command=apply_score).pack(side=tk.LEFT, padx=3)
     tk.Button(bar, text="🗑 Удалить выбранное", bg="#ed4245", fg="white", font=("Arial", 8, "bold"), command=delete_selected).pack(side=tk.LEFT, padx=4)
     tk.Button(bar, text="📊 В Excel 2003 (.xls)", bg="#faa61a", fg="#18191c", font=("Arial", 8, "bold"), command=export_xls_db).pack(side=tk.RIGHT)
+    tk.Button(bar, text="📥 Импорт счётов (CSV/XLS)", bg="#4f545c", fg="white", font=("Arial", 8, "bold"), command=import_scores_from_file).pack(side=tk.RIGHT, padx=(0, 6))
 
     refresh_view()
