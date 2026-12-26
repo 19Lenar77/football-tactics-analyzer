@@ -305,7 +305,8 @@ def open_self_learning_dialog(app):
     ]
     for c, t, w in heads:
         tree.heading(c, text=t)
-        tree.column(c, width=w, anchor="center" if c in ("dt", "sc", "idx", "xt", "az", "ln") else "w")
+        tree.column(c, width=w, minwidth=w, stretch=False, anchor="center" if c in ("dt", "sc", "idx", "xt", "az", "ln") else "w")
+
     ysb = ttk.Scrollbar(tf, orient="vertical", command=tree.yview)
     xsb = ttk.Scrollbar(tf, orient="horizontal", command=tree.xview)
     tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
@@ -368,11 +369,13 @@ def open_self_learning_dialog(app):
             for item in getattr(blk, "matches_data", []):
                 if not isinstance(item, dict) or item.get("sig") is None:
                     continue
-                dt_s = str(item.get("date", "")).strip()
+                raw_d = re.sub(r"\D", "", str(item.get("date", "")))
+                dt_s = f"{raw_d[:2]}.{raw_d[2:4]}.{raw_d[4:8]}" if len(raw_d) == 8 else str(item.get("date", "")).strip()
                 try:
                     dt_o = pd.to_datetime(dt_s, dayfirst=True)
                 except Exception:
                     dt_o = pd.Timestamp.min
+
                 slots[sid].append({
                     "dt": dt_o,
                     "date": dt_s,
@@ -458,15 +461,20 @@ def open_self_learning_dialog(app):
             return
         df_holder["df"] = df_holder["df"].drop(index=[int(x) for x in sel]).reset_index(drop=True)
         save_db()
-
     def export_xls_db():
         if df_holder["df"].empty:
             return
-        sp = filedialog.asksaveasfilename(parent=win, defaultextension=".xls", initialfile="Football_Self_Learning_DB.xls", filetypes=[("Excel 2003 (*.xls)", "*.xls")])
+        sp = filedialog.asksaveasfilename(parent=win, defaultextension=".xls", initialfile="Football_Self_Learning_DB", filetypes=[("Excel 2003 (*.xls)", "*.xls")])
         if sp:
-            roles = ["verdict" if "✅" in str(x) else ("team_a" if "❌" in str(x) else "norm") for x in df_holder["df"]["Проверка"]]
-            save_football_reports(df_holder["df"], sp, sheet_name="База_Обучения", row_roles=roles)
-            messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}", parent=win)
+            exp_df = df_holder["df"].copy()
+            for col in exp_df.columns:
+                exp_df[col] = exp_df[col].astype(str).str.replace("Δ", "d", regex=False)
+                # Защита дробных чисел (3/4, 16.9) от автозамены на даты в Excel 2003
+                if col not in ("Дата", "Команда А", "Команда Б", "Сигнал модели (5 игр + Б.Г. Чирва)", "Итоговый комментарий", "Пошаговый разбор", "Проверка"):
+                    exp_df[col] = exp_df[col].apply(lambda v: f"'{v}" if re.match(r"^[+-]?\d+[./]\d+$", v.strip()) else v)
+            roles = ["verdict" if "✅" in str(x) else ("team_a" if "❌" in str(x) else "norm") for x in exp_df["Проверка"]]
+            save_football_reports(exp_df, sp, sheet_name="База_Обучения", row_roles=roles)
+            messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}.xls", parent=win)
 
     tk.Button(bar, text="➕ Рассчитать текущие 2 команды", bg="#5865f2", fg="white", font=("Arial", 8, "bold"), command=add_current_from_app).pack(side=tk.LEFT, padx=(0, 8))
     tk.Label(bar, text="Дата игры:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
