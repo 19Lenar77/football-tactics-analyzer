@@ -369,13 +369,20 @@ def open_self_learning_dialog(app):
             for item in getattr(blk, "matches_data", []):
                 if not isinstance(item, dict) or item.get("sig") is None:
                     continue
-                raw_d = re.sub(r"\D", "", str(item.get("date", "")))
-                dt_s = f"{raw_d[:2]}.{raw_d[2:4]}.{raw_d[4:8]}" if len(raw_d) == 8 else str(item.get("date", "")).strip()
+                raw_s = str(item.get("date", "")).strip()
+                # Автопочинка опечаток вида 19.1202026 -> 19.12.2026 или 28.112026 -> 28.11.2026
+                fixed_s = re.sub(r"^(\d{2})\.(\d{2})0?(20\d{2})$", r"\1.\2.\3", raw_s)
+                digits = re.sub(r"\D", "", fixed_s)
+                if len(digits) == 8:
+                    dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[4:8]}"
+                elif len(digits) == 9 and digits[4] == "0":
+                    dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[5:9]}"
+                else:
+                    dt_s = fixed_s
                 try:
                     dt_o = pd.to_datetime(dt_s, dayfirst=True)
                 except Exception:
                     dt_o = pd.Timestamp.min
-
                 slots[sid].append({
                     "dt": dt_o,
                     "date": dt_s,
@@ -398,7 +405,7 @@ def open_self_learning_dialog(app):
         pb = analyze_team_steps(slots["cand_1"], w)
         res = evaluate_positional_matrix(pa, pb, w)
 
-        new_r = pd.DataFrame([{
+        row_dict = {
             "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
             "Проверка": "⏳ Ждёт дату и счёт (не в обучении)",
             "Индекс А vs Б": f"{res['diff']:+.2f}",
@@ -413,11 +420,30 @@ def open_self_learning_dialog(app):
             "А: ЗА<=35м %": res["az_a"], "Б: ЗА<=35м %": res["az_b"],
             "А: Штрафная %": res["bx_a"], "Б: Штрафная %": res["bx_b"],
             "А: Линия (свеж.)": f"{res['ln_a']}м", "Б: Линия (свеж.)": f"{res['ln_b']}м",
-        }])
-        df_holder["df"] = pd.concat([df_holder["df"], new_r], ignore_index=True).fillna("")
+        }
+
+        # Защита от дублирования: если эта пара без счёта (или с той же серией) уже есть — обновляем её
+        df_cur = df_holder["df"]
+        target_idx = None
+        if not df_cur.empty and "Команда А" in df_cur.columns and "Команда Б" in df_cur.columns:
+            dup_mask = (
+                (df_cur["Команда А"].astype(str).str.strip() == pa["team"]) &
+                (df_cur["Команда Б"].astype(str).str.strip() == pb["team"]) &
+                (df_cur["Факт счёт"].astype(str).str.strip() == "")
+            )
+            if dup_mask.any():
+                target_idx = int(df_cur[dup_mask].index[-1])
+
+        if target_idx is not None:
+            for col_k, val_v in row_dict.items():
+                df_holder["df"].at[target_idx, col_k] = val_v
+            active_iid = str(target_idx)
+        else:
+            df_holder["df"] = pd.concat([df_holder["df"], pd.DataFrame([row_dict])], ignore_index=True).fillna("")
+            active_iid = str(len(df_holder["df"]) - 1)
+
         save_db()
-        last_iid = str(len(df_holder["df"]) - 1)
-        tree.selection_set(last_iid)
+        tree.selection_set(active_iid)
         comment_box.delete("1.0", tk.END)
         comment_box.insert("1.0", f"{res['comment']}\n{res['steps_detail']}")
 
