@@ -144,6 +144,7 @@ def analyze_team_steps(items_list, w):
             max(0.0, ster_val - 16.0) * 0.25
         )
         step_records.append({
+            "dt": m["dt"],            
             "date": m["date"],
             "team": m["team"],
             "sig": m["sig"],
@@ -555,6 +556,8 @@ def open_self_learning_dialog(app):
             active_iid = str(len(df_holder["df"]) - 1)
 
         save_db()
+        tree.focus(active_iid)
+        tree.see(active_iid)
         tree.selection_set(active_iid)
         comment_box.delete("1.0", tk.END)
         comment_box.insert("1.0", f"{res['comment']}\n{res['steps_detail']}")
