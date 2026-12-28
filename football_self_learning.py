@@ -76,21 +76,40 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         return 1.0, ""
 
 def _extract_squad_set(df_match):
-    """Извлекает множество уникальных ID игроков стартового состава (до 11 игроков)."""
+    """Извлекает множество канонических ключей игроков (фамилия+инициал+номер+позиция)."""
     if df_match is None or len(df_match) == 0:
         return set()
     p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
     if "event" in p_df.columns:
         p_df = p_df[p_df["event"].astype(str) != "shot"]
-    for col in ("track_id", "player_id", "id", "player_name", "name", "player"):
+
+    # Приоритет 1: универсальный канонический ключ player_key (не зависит от API)
+    if "player_key" in p_df.columns:
+        unique_keys = []
+        seen = set()
+        for v in p_df["player_key"].dropna().tolist():
+            s_val = str(v).strip().lower()
+            if s_val and s_val not in ("0", "0.0", "nan", "none", "player") and s_val not in seen:
+                seen.add(s_val)
+                unique_keys.append(s_val)
+            if len(unique_keys) >= 11:
+                break
+        if len(unique_keys) >= 7:
+            return set(unique_keys)
+
+    # Приоритет 2 (обратная совместимость со старым кэшем): реальные ID игроков > 100
+    for col in ("track_id", "player_id", "id"):
         if col in p_df.columns:
             unique_ids = []
             seen = set()
             for v in p_df[col].dropna().tolist():
-                s_val = str(v).strip().lower()
-                if s_val and s_val not in ("0", "0.0", "nan", "none", "player") and s_val not in seen:
-                    seen.add(s_val)
-                    unique_ids.append(s_val)
+                try:
+                    num_id = int(float(v))
+                except Exception:
+                    num_id = 0
+                if num_id > 100 and num_id not in seen:
+                    seen.add(num_id)
+                    unique_ids.append(f"id_{num_id}")
                 if len(unique_ids) >= 11:
                     break
             if len(unique_ids) >= 7:
@@ -285,7 +304,9 @@ def analyze_team_steps(items_list, w):
             union = len(squads[i] | squads[i - 1])
             if union > 0:
                 jacc_vals.append(inter / float(union))
-    squad_coherence = round(float(np.mean(jacc_vals)), 3) if jacc_vals else 0.65
+    has_squad_data = (len(jacc_vals) > 0)
+    squad_coherence = round(float(np.mean(jacc_vals)), 3) if has_squad_data else 0.0
+
 
     is_rotated_last = False
     valid_sq = [sq for sq in squads if len(sq) >= 7]
@@ -316,13 +337,17 @@ def analyze_team_steps(items_list, w):
 
     xt_bal = round(eff_xt_w * float(np.exp(-0.22 * max(0.0, leak_w - 0.80))), 2)
 
+    conv_ratio = (gf_w / max(eff_xt_w * 0.42, 0.35)) if w_known > 0 else 1.0
+    conv_bonus = float(np.clip((conv_ratio - 1.0) * 4.5, -3.5, 5.5)) if w_known > 0 else 0.0
+    squad_term = ((squad_coherence - 0.62) * 16.0) if has_squad_data else 0.0
+
     ctrl_index = (
-        (poss_w - 50.0) * 0.45 +
-        (passes_w - 380.0) * 0.025 +
-        (ln_w - 51.0) * 0.85 +
-        (squad_coherence - 0.62) * 14.0
+        (poss_w - 50.0) * 0.55 +
+        (passes_w - 380.0) * 0.030 +
+        (ln_w - 51.0) * 0.95 +
+        squad_term
     )
-    results_index = (gd_w * 3.10 + (wins - losses) * 1.15) if w_known > 0 else 0.0
+    results_index = (gd_w * 4.20 + (wins - losses) * 1.65 + conv_bonus) if w_known > 0 else 0.0
     class_balance = ctrl_index + results_index
 
     # 3. НАПРАВЛЕННЫЙ НЕЛИНЕЙНЫЙ ШУМ
@@ -386,16 +411,17 @@ def analyze_team_steps(items_list, w):
     emo_shift = 3.2 if is_spring else (-2.8 if is_overheated else (-2.0 if is_hangover else 0.0))
     total_power = (
         class_balance +
-        az_w * 0.60 +
-        bx_w * 1.85 +
-        xt_bal * 3.20 -
+        az_w * 0.45 +
+        bx_w * 1.45 +
+        xt_bal * 2.50 -
         max(0.0, ster_w - 15.5) * 0.30 +
-        (2.8 if is_auto else 0.0) +
+        (2.5 if is_auto else 0.0) +
         xi_plus -
         xi_minus +
         emo_shift -
         fatigue_pen
     )
+
 
     return {
         "team": seq[0]["team"],
@@ -739,9 +765,9 @@ def open_self_learning_dialog(app):
                 up_ctx=up_ctx,
             )
 
-            auto_dt = mdate_var.get().strip()
             row_dict = {
-                "Дата": auto_dt, "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
+                "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
+
                 "Проверка": "⏳ Ждёт дату и счёт",
                 "Индекс А vs Б": f"{res['diff']:+.2f}",
                 "Сигнал модели (5 игр + Б.Г. Чирва)": res["sig"],
