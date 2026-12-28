@@ -339,6 +339,9 @@ class FootballTacticsApp:
     def _build_ui(self):
         header = tk.Frame(self.root, bg="#202225", pady=6, padx=12)
         header.pack(fill=tk.X)
+        self.upcoming_url_var = tk.StringVar(value="")
+        self.upcoming_context = {}
+
         tk.Label(
             header,
             text="FOOTBALL TACTICS ANALYZER",
@@ -444,10 +447,7 @@ class FootballTacticsApp:
         )
 
         self.cand_blocks = []
-        self.upcoming_url_var = tk.StringVar(value="")
-        self.upcoming_context = {}
-
-        for index in range(5):
+              for index in range(5):
             row, column = divmod(index, 2)
             block = TeamBlockWidget(
                 grid_frame,
@@ -1478,18 +1478,20 @@ class FootballTacticsApp:
             return
 
     
-    def reset_all(self):                  
+    def reset_all(self):
         self.main_block.clear_all()
         for block in self.cand_blocks:
             block.clear_all()
         for item in self.res_tree.get_children():
             self.res_tree.delete(item)
         self.export_rows = []
+        self.upcoming_url_var.set("")
+        self.upcoming_context = {}
         self.btn_export.config(state=tk.DISABLED)
         self.status_var.set(
             "Все карточки, результаты и таблица очищены."
-        self.upcoming_url_var.set("") и self.upcoming_context = {}
         )
+
 
 
 if __name__ == "__main__":
