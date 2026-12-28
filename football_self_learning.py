@@ -624,10 +624,13 @@ def open_self_learning_dialog(app):
 
             if target_idx is not None:
                 for col_k, val_v in row_dict.items():
-                    df_holder["df"].at[target_idx, col_k] = val_v
+                    df_holder["df"].at[target_idx, col_k] = str(val_v)
+
                 active_iid = str(target_idx)
             else:
-                df_holder["df"] = pd.concat([df_holder["df"], pd.DataFrame([row_dict])], ignore_index=True).fillna("")
+                str_row = {k: str(v) for k, v in row_dict.items()}
+                df_holder["df"] = pd.concat([df_holder["df"], pd.DataFrame([str_row])], ignore_index=True).fillna("")
+
                 active_iid = str(len(df_holder["df"]) - 1)
 
             save_db()
