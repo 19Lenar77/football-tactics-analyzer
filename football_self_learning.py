@@ -546,6 +546,12 @@ def open_self_learning_dialog(app):
             cand_blks = getattr(app, "cand_blocks", [])
             cand_blk = cand_blks[0] if cand_blks else None
 
+            up_ctx = getattr(app, "upcoming_context", {}) or {}
+            if not city_var.get().strip() and up_ctx.get("city"):
+                city_var.set(str(up_ctx.get("city", "")).strip())
+            if not mdate_var.get().strip() and up_ctx.get("date"):
+                mdate_var.set(str(up_ctx.get("date", "")).strip())
+
             slots = {"main": [], "cand_1": []}
             for sid, blk in (("main", main_blk), ("cand_1", cand_blk)):
                 if blk is None:
@@ -592,10 +598,11 @@ def open_self_learning_dialog(app):
             w, _ = summarize_accuracy(df_holder["df"])
             pa = analyze_team_steps(slots["main"], w)
             pb = analyze_team_steps(slots["cand_1"], w)
-            res = evaluate_positional_matrix(pa, pb, w)
+            res = evaluate_positional_matrix(pa, pb, w, city_name=city_var.get(), match_date=mdate_var.get())
 
+            auto_dt = mdate_var.get().strip()
             row_dict = {
-                "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
+                "Дата": auto_dt, "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
                 "Проверка": "⏳ Ждёт дату и счёт",
                 "Индекс А vs Б": f"{res['diff']:+.2f}",
                 "Сигнал модели (5 игр + Б.Г. Чирва)": res["sig"],
@@ -625,12 +632,10 @@ def open_self_learning_dialog(app):
             if target_idx is not None:
                 for col_k, val_v in row_dict.items():
                     df_holder["df"].at[target_idx, col_k] = str(val_v)
-
                 active_iid = str(target_idx)
             else:
                 str_row = {k: str(v) for k, v in row_dict.items()}
                 df_holder["df"] = pd.concat([df_holder["df"], pd.DataFrame([str_row])], ignore_index=True).fillna("")
-
                 active_iid = str(len(df_holder["df"]) - 1)
 
             save_db()
@@ -681,6 +686,7 @@ def open_self_learning_dialog(app):
             roles = ["verdict" if "✅" in str(x) else ("team_a" if "❌" in str(x) else "norm") for x in exp_df["Проверка"]]
             save_football_reports(exp_df, sp, sheet_name="База_Обучения", row_roles=roles)
             messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}.xls", parent=win)
+
     def import_scores_from_file():
         p = filedialog.askopenfilename(
             parent=win,
@@ -734,6 +740,8 @@ def open_self_learning_dialog(app):
         messagebox.showinfo("Импорт завершён", f"Обновлено завершённых матчей: {updated_cnt}. Статистика пересчитана.", parent=win)
 
     tk.Button(bar, text="➕ Рассчитать текущие 2 команды", bg="#5865f2", fg="white", font=("Arial", 8, "bold"), command=add_current_from_app).pack(side=tk.LEFT, padx=(0, 8))
+    tk.Label(bar, text="Город:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
+    tk.Entry(bar, textvariable=city_var, width=11, bg="#1e2124", fg="white", insertbackground="white", exportselection=False).pack(side=tk.LEFT, padx=(3, 6))
     tk.Label(bar, text="Дата игры:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
     tk.Entry(bar, textvariable=mdate_var, width=10, bg="#1e2124", fg="white", insertbackground="white", exportselection=False).pack(side=tk.LEFT, padx=(3, 6))
     tk.Label(bar, text="Счёт:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
