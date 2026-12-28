@@ -353,6 +353,23 @@ class FootballTacticsApp:
             fg="#faa61a",
             font=("Arial", 9),
         ).pack(side=tk.RIGHT)
+        up_bar = tk.Frame(self.root, bg="#202225", padx=12, pady=4)
+        up_bar.pack(fill=tk.X)
+        tk.Label(
+            up_bar,
+            text="🔗 Ссылка на предстоящий 6-й матч (Flashscore, для даты, города и погоды):",
+            bg="#202225",
+            fg="#38bdf8",
+            font=("Arial", 8, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Entry(
+            up_bar,
+            textvariable=self.upcoming_url_var,
+            bg="#1e2124",
+            fg="white",
+            insertbackground="white",
+            font=("Arial", 8),
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 4))
 
         toolbar = tk.Frame(self.root, bg="#202225", padx=12, pady=4)
         toolbar.pack(fill=tk.X)
@@ -640,10 +657,25 @@ class FootballTacticsApp:
         )
         if not output_path:
             return
+        up_url = self.upcoming_url_var.get().strip()
+        up_info = {}
+        if up_url:
+            parsed_up = parse_flashscore_url(up_url)
+            m_mid = re.search(r"[?&]mid=([A-Za-z0-9]+)", up_url)
+            up_info = {
+                "url": up_url,
+                "mid": m_mid.group(1) if m_mid else "",
+                "home_team": parsed_up[0] if len(parsed_up) >= 1 else "",
+                "away_team": parsed_up[1] if len(parsed_up) >= 2 else "",
+            }
         with open(output_path, "w", encoding="utf-8") as output_file:
             json.dump(
-                {"matches": matches}, output_file, ensure_ascii=False, indent=2
+                {"upcoming_match": up_info, "matches": matches},
+                output_file,
+                ensure_ascii=False,
+                indent=2,
             )
+
         self.status_var.set(f"Задание Colab сохранено: {output_path}")
         messagebox.showinfo(
             "Сохранено", f"Файл задания сохранён:\n{output_path}"
@@ -685,6 +717,8 @@ class FootballTacticsApp:
                 manifest = json.loads(
                     archive.read(manifest_name).decode("utf-8")
                 )
+                self.upcoming_context = manifest.get("upcoming_context", {}) or {}
+
             manifest_matches = (
                 manifest.get("matches", [])
                 if isinstance(manifest, dict)
@@ -1454,6 +1488,7 @@ class FootballTacticsApp:
         self.btn_export.config(state=tk.DISABLED)
         self.status_var.set(
             "Все карточки, результаты и таблица очищены."
+        self.upcoming_url_var.set("") и self.upcoming_context = {}
         )
 
 
