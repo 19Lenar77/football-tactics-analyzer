@@ -447,7 +447,8 @@ class FootballTacticsApp:
         )
 
         self.cand_blocks = []
-              for index in range(5):
+        
+           for index in range(5):
             row, column = divmod(index, 2)
             block = TeamBlockWidget(
                 grid_frame,
