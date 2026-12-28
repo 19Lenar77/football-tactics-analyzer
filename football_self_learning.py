@@ -541,120 +541,103 @@ def open_self_learning_dialog(app):
         df_holder["df"].to_csv(db_path, index=False, sep=";", encoding="utf-8-sig")
         refresh_view()
     def add_current_from_app():
-        main_blk = getattr(app, "main_block", None)
-        cand_blks = getattr(app, "cand_blocks", [])
-        cand_blk = cand_blks[0] if cand_blks else None
+        try:
+            main_blk = getattr(app, "main_block", None)
+            cand_blks = getattr(app, "cand_blocks", [])
+            cand_blk = cand_blks[0] if cand_blks else None
 
-        slots = {"main": [], "cand_1": []}
-        for sid, blk in (("main", main_blk), ("cand_1", cand_blk)):
-            if blk is None:
-                continue
-            for item in getattr(blk, "matches_data", []):
-                if not isinstance(item, dict) or item.get("sig") is None:
+            slots = {"main": [], "cand_1": []}
+            for sid, blk in (("main", main_blk), ("cand_1", cand_blk)):
+                if blk is None:
                     continue
-                raw_s = str(item.get("date", "")).strip()
-                fixed_s = re.sub(r"^(\d{2})\.(\d{2})0?(20\d{2})$", r"\1.\2.\3", raw_s)
-                digits = re.sub(r"\D", "", fixed_s)
-                if len(digits) == 8:
-                    dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[4:8]}"
-                elif len(digits) == 9 and digits[4] == "0":
-                    dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[5:9]}"
-                else:
-                    dt_s = fixed_s
-                try:
-                    dt_o = pd.to_datetime(dt_s, dayfirst=True)
-                except Exception:
-                    dt_o = pd.Timestamp.min
-                slots[sid].append({
-                    "dt": dt_o,
-                    "date": dt_s,
-                    "team": item.get("team", blk.team_name or sid),
-                    "df": item.get("df"),
-                    "sig": item["sig"],
-                })
+                for item in getattr(blk, "matches_data", []):
+                    if not isinstance(item, dict):
+                        continue
+                    df_item = item.get("df")
+                    sig_item = item.get("sig")
+                    if sig_item is None and df_item is not None and len(df_item) > 0:
+                        sig_item = build_match_signature(df_item, item.get("team", blk.team_name or sid))
+                    if sig_item is None:
+                        continue
+                    raw_s = str(item.get("date", "")).strip()
+                    fixed_s = re.sub(r"^(\d{2})\.(\d{2})0?(20\d{2})$", r"\1.\2.\3", raw_s)
+                    digits = re.sub(r"\D", "", fixed_s)
+                    if len(digits) == 8:
+                        dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[4:8]}"
+                    elif len(digits) == 9 and digits[4] == "0":
+                        dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[5:9]}"
+                    else:
+                        dt_s = fixed_s
+                    try:
+                        dt_o = pd.to_datetime(dt_s, dayfirst=True)
+                    except Exception:
+                        dt_o = pd.Timestamp.min
+                    slots[sid].append({
+                        "dt": dt_o,
+                        "date": dt_s,
+                        "team": item.get("team", blk.team_name or sid),
+                        "df": df_item,
+                        "sig": sig_item,
+                    })
 
-        if 3 > len(slots["main"]) or 3 > len(slots["cand_1"]):
-            messagebox.showwarning(
-                "Недостаточно матчей",
-                f"Для расчёта нужно от 3 до 5 загруженных матчей у каждой команды.\n"
-                f"Сейчас готово: Команда А — {len(slots['main'])} игр, Команда Б — {len(slots['cand_1'])} игр.",
-                parent=win,
-            )
-            return
+            if 3 > len(slots["main"]) or 3 > len(slots["cand_1"]):
+                messagebox.showwarning(
+                    "Недостаточно матчей",
+                    f"Загрузите ZIP-архив (3–5 игр на команду).\n"
+                    f"Сейчас в памяти: Команда А — {len(slots['main'])} игр, Команда Б — {len(slots['cand_1'])} игр.",
+                    parent=win,
+                )
+                return
 
-        w, _ = summarize_accuracy(df_holder["df"])
-        pa = analyze_team_steps(slots["main"], w)
-        pb = analyze_team_steps(slots["cand_1"], w)
-        res = evaluate_positional_matrix(pa, pb, w)
+            w, _ = summarize_accuracy(df_holder["df"])
+            pa = analyze_team_steps(slots["main"], w)
+            pb = analyze_team_steps(slots["cand_1"], w)
+            res = evaluate_positional_matrix(pa, pb, w)
 
-        row_dict = {
-            "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
-            "Проверка": "⏳ Ждёт дату и счёт",
-            "Индекс А vs Б": f"{res['diff']:+.2f}",
-            "Сигнал модели (5 игр + Б.Г. Чирва)": res["sig"],
-            "Итоговый комментарий": res["comment"],
-            "Пошаговый разбор": res["steps_detail"],
-            "Игр в серии": f"{pa['n']} vs {pb['n']}",
-            "А: Серия (снизу вверх)": pa["dates"], "Б: Серия (снизу вверх)": pb["dates"],
-            "А: xT": res["xt_a"], "Б: xT": res["xt_b"],
-            "А: Стаб %": res["stab_a"], "Б: Стаб %": res["stab_b"],
-            "А: Тренд посл.": res["tr_a"], "Б: Тренд посл.": res["tr_b"],
-            "А: ЗА<=35м %": res["az_a"], "Б: ЗА<=35м %": res["az_b"],
-            "А: Штрафная %": res["bx_a"], "Б: Штрафная %": res["bx_b"],
-            "А: Линия (свеж.)": f"{res['ln_a']}м", "Б: Линия (свеж.)": f"{res['ln_b']}м",
-        }
+            row_dict = {
+                "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
+                "Проверка": "⏳ Ждёт дату и счёт",
+                "Индекс А vs Б": f"{res['diff']:+.2f}",
+                "Сигнал модели (5 игр + Б.Г. Чирва)": res["sig"],
+                "Итоговый комментарий": res["comment"],
+                "Пошаговый разбор": res["steps_detail"],
+                "Игр в серии": f"{pa['n']} vs {pb['n']}",
+                "А: Серия (снизу вверх)": pa["dates"], "Б: Серия (снизу вверх)": pb["dates"],
+                "А: xT": res["xt_a"], "Б: xT": res["xt_b"],
+                "А: Стаб %": res["stab_a"], "Б: Стаб %": res["stab_b"],
+                "А: Тренд посл.": res["tr_a"], "Б: Тренд посл.": res["tr_b"],
+                "А: ЗА<=35м %": res["az_a"], "Б: ЗА<=35м %": res["az_b"],
+                "А: Штрафная %": res["bx_a"], "Б: Штрафная %": res["bx_b"],
+                "А: Линия (свеж.)": f"{res['ln_a']}м", "Б: Линия (свеж.)": f"{res['ln_b']}м",
+            }
 
-        df_cur = df_holder["df"]
-        target_idx = None
-        if not df_cur.empty and "Команда А" in df_cur.columns and "Команда Б" in df_cur.columns:
-            dup_mask = (
-                (df_cur["Команда А"].astype(str).str.strip() == pa["team"]) &
-                (df_cur["Команда Б"].astype(str).str.strip() == pb["team"]) &
-                (df_cur["Факт счёт"].astype(str).str.strip() == "")
-            )
-            if dup_mask.any():
-                target_idx = int(df_cur[dup_mask].index[-1])
+            df_cur = df_holder["df"]
+            target_idx = None
+            if not df_cur.empty and "Команда А" in df_cur.columns and "Команда Б" in df_cur.columns:
+                dup_mask = (
+                    (df_cur["Команда А"].astype(str).str.strip() == pa["team"]) &
+                    (df_cur["Команда Б"].astype(str).str.strip() == pb["team"]) &
+                    (df_cur["Факт счёт"].astype(str).str.strip() == "")
+                )
+                if dup_mask.any():
+                    target_idx = int(df_cur[dup_mask].index[-1])
 
-        if target_idx is not None:
-            for col_k, val_v in row_dict.items():
-                df_holder["df"].at[target_idx, col_k] = val_v
-            active_iid = str(target_idx)
-        else:
-            df_holder["df"] = pd.concat([df_holder["df"], pd.DataFrame([row_dict])], ignore_index=True).fillna("")
-            active_iid = str(len(df_holder["df"]) - 1)
+            if target_idx is not None:
+                for col_k, val_v in row_dict.items():
+                    df_holder["df"].at[target_idx, col_k] = val_v
+                active_iid = str(target_idx)
+            else:
+                df_holder["df"] = pd.concat([df_holder["df"], pd.DataFrame([row_dict])], ignore_index=True).fillna("")
+                active_iid = str(len(df_holder["df"]) - 1)
 
-        save_db()
-        tree.selection_set(active_iid)
-        tree.focus(active_iid)
-        tree.see(active_iid)
-        comment_box.delete("1.0", tk.END)
-        comment_box.insert("1.0", f"{res['comment']}\n{res['steps_detail']}")
-
-    def apply_score():
-        sel = tree.selection()
-        if not sel:
-            messagebox.showwarning("Выберите матч", "Выделите строку в таблице, впишите Дату игры и Счёт.", parent=win)
-            return
-        dt_val = mdate_var.get().strip()
-        sc = score_var.get().strip().replace("-", ":")
-        if not dt_val or not re.fullmatch(r"\d+:\d+", sc):
-            messagebox.showwarning("Дата и счёт", "Укажите и Дату игры (ДД.ММ.ГГГГ), и Счёт (например 2:1).", parent=win)
-            return
-        idx = int(sel[0])
-        df_holder["df"].at[idx, "Дата"] = dt_val
-        df_holder["df"].at[idx, "Факт счёт"] = sc
-        for i, r in df_holder["df"].iterrows():
-            df_holder["df"].at[i, "Проверка"] = _evaluate_row_check(r)
-        save_db()
-    def delete_selected():
-        sel = tree.selection()
-        if not sel:
-            messagebox.showwarning("Выберите строку", "Выделите одну или несколько строк для удаления.", parent=win)
-            return
-        if not messagebox.askyesno("Удаление", f"Удалить выбранные записи ({len(sel)}) из базы?", parent=win):
-            return
-        df_holder["df"] = df_holder["df"].drop(index=[int(x) for x in sel]).reset_index(drop=True)
-        save_db()
+            save_db()
+            tree.selection_set(active_iid)
+            tree.focus(active_iid)
+            tree.see(active_iid)
+            comment_box.delete("1.0", tk.END)
+            comment_box.insert("1.0", f"{res['comment']}\n{res['steps_detail']}")
+        except Exception as err:
+            messagebox.showerror("Ошибка расчёта", str(err), parent=win)
 
     def export_xls_db():
         if df_holder["df"].empty:
