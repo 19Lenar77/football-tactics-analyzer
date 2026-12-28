@@ -447,3 +447,303 @@ def evaluate_positional_matrix(prof_a, prof_b, w):
         "tr_a": f"{tr_a:+.1f}", "tr_b": f"{tr_b:+.1f}",
         "stab_a": f"{ch_a}/{k_len}", "stab_b": f"{ch_b}/{k_len}",
     }
+def _evaluate_row_check(r):
+    s_i = str(r.get("Факт счёт", "")).strip()
+    d_i = str(r.get("Дата", "")).strip()
+    sig_i = str(r.get("Сигнал модели (5 игр + Б.Г. Чирва)", ""))
+    if not (d_i and re.fullmatch(r"\d+:\d+", s_i)):
+        return "⏳ Ждёт дату и счёт"
+    ga, gb = [int(x) for x in s_i.split(":")]
+    low_sig = sig_i.lower()
+    if "пропуск" in low_sig or "равны" in low_sig:
+        return "⏭ Отфильтрован"
+    if "НИЧЬЯ (Х)" in sig_i or "НИЧЬИ (Х)" in sig_i:
+        return "✅ Совпал (Ничья Х)" if ga == gb else "❌ Не совпал"
+    ta = str(r.get("Команда А", "")).strip()
+    tb = str(r.get("Команда Б", "")).strip()
+    if (ta and ta in sig_i and ga >= gb) or (tb and tb in sig_i and gb >= ga):
+        return "✅ Совпал (1Х/Х2)"
+    return "❌ Не совпал"
+
+def open_self_learning_dialog(app):
+    db_path = get_learning_db_path()
+    win = tk.Toplevel(app.root)
+    win.title("🧠 Прогноз матча (по 5 последним играм снизу вверх)")
+    sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+    win.geometry(f"{min(1360, int(sw * 0.96))}x{min(800, int(sh * 0.90))}")
+    win.configure(bg="#18191c")
+
+    calib_var = tk.StringVar(value="")
+    score_var = tk.StringVar(value="")
+    mdate_var = tk.StringVar(value="")
+    raw_df = pd.read_csv(db_path, sep=";", encoding="utf-8-sig", dtype=str, keep_default_na=False) if os.path.exists(db_path) else pd.DataFrame()
+    if not raw_df.empty:
+        raw_df = raw_df.fillna("").replace({"nan": "", "NaN": ""})
+    df_holder = {"df": raw_df}
+
+    top = tk.Frame(win, bg="#202225", padx=12, pady=8)
+    top.pack(fill=tk.X)
+    tk.Label(top, text="🧠 АНАЛИЗ СВЕЖИХ СЕРИЙ (3–5 ИГР) И ИТОГОВЫЙ ПРОГНОЗ", bg="#202225", fg="#c084fc", font=("Arial", 10, "bold")).pack(side=tk.LEFT)
+    tk.Label(top, textvariable=calib_var, bg="#202225", fg="#3ba55c", font=("Arial", 9, "bold")).pack(side=tk.RIGHT)
+
+    bar = tk.Frame(win, bg="#282b30", padx=12, pady=8)
+    bar.pack(fill=tk.X)
+
+    cols = ("dt", "ta", "tb", "sc", "chk", "idx", "sig", "cmt", "da", "db", "xt", "az", "ln")
+    tf = tk.Frame(win, bg="#18191c")
+    tf.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+    tree = ttk.Treeview(tf, columns=cols, show="headings", height=17)
+    heads = [
+        ("dt", "Дата", 80), ("ta", "Команда А", 120), ("tb", "Команда Б", 120), ("sc", "Счёт", 50),
+        ("chk", "Проверка", 140), ("idx", "Перевес", 65), ("sig", "Краткий вердикт", 260),
+        ("cmt", "Понятный прогноз (кто фаворит, аутсайдер или ничья и почему)", 400),
+        ("da", "Серия А (снизу вверх)", 150), ("db", "Серия Б (снизу вверх)", 150),
+        ("xt", "Угроза xT", 105), ("az", "ЗА / Штр %", 105), ("ln", "Линия м", 90),
+    ]
+    for c, t, w in heads:
+        tree.heading(c, text=t)
+        tree.column(c, width=w, minwidth=w, stretch=False, anchor="center" if c in ("dt", "sc", "idx", "xt", "az", "ln") else "w")
+
+    ysb = ttk.Scrollbar(tf, orient="vertical", command=tree.yview)
+    xsb = ttk.Scrollbar(tf, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    ysb.grid(row=0, column=1, sticky="ns")
+    xsb.grid(row=1, column=0, sticky="ew")
+    tf.rowconfigure(0, weight=1)
+    tf.columnconfigure(0, weight=1)
+
+    comment_box = tk.Text(win, height=4, bg="#202225", fg="#facc15", font=("Arial", 10, "bold"), wrap=tk.WORD, padx=10, pady=6)
+    comment_box.pack(fill=tk.X, padx=10, pady=(0, 8))
+
+    def on_select(event):
+        sel = tree.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if len(df_holder["df"]) > idx:
+            r = df_holder["df"].iloc[idx]
+            mdate_var.set(r.get("Дата", ""))
+            score_var.set(r.get("Факт счёт", ""))
+            txt = r.get("Итоговый комментарий", "")
+            steps_txt = r.get("Пошаговый разбор", "")
+            comment_box.delete("1.0", tk.END)
+            comment_box.insert("1.0", f"{txt}\n{steps_txt}" if steps_txt else txt)
+
+    tree.bind("<<TreeviewSelect>>", on_select)
+
+    def refresh_view():
+        _, info = summarize_accuracy(df_holder["df"])
+        calib_var.set(info)
+        for it in tree.get_children():
+            tree.delete(it)
+        df = df_holder["df"]
+        if df.empty:
+            return
+        for idx, r in df.iterrows():
+            tree.insert("", tk.END, iid=str(idx), values=(
+                r.get("Дата", ""), r.get("Команда А", ""), r.get("Команда Б", ""), r.get("Факт счёт", ""),
+                r.get("Проверка", ""), r.get("Индекс А vs Б", ""), r.get("Сигнал модели (5 игр + Б.Г. Чирва)", ""),
+                r.get("Итоговый комментарий", ""),
+                r.get("А: Серия (снизу вверх)", ""), r.get("Б: Серия (снизу вверх)", ""),
+                f"{r.get('А: xT', '')} ({r.get('А: Стаб %', '')}) / {r.get('Б: xT', '')} ({r.get('Б: Стаб %', '')})",
+                f"{r.get('А: ЗА<=35м %', '')}/{r.get('А: Штрафная %', '')} vs {r.get('Б: ЗА<=35м %', '')}/{r.get('Б: Штрафная %', '')}",
+                f"{r.get('А: Линия (свеж.)', '')} | {r.get('Б: Линия (свеж.)', '')}",
+            ))
+
+    def save_db():
+        df_holder["df"].to_csv(db_path, index=False, sep=";", encoding="utf-8-sig")
+        refresh_view()
+    def add_current_from_app():
+        main_blk = getattr(app, "main_block", None)
+        cand_blks = getattr(app, "cand_blocks", [])
+        cand_blk = cand_blks[0] if cand_blks else None
+
+        slots = {"main": [], "cand_1": []}
+        for sid, blk in (("main", main_blk), ("cand_1", cand_blk)):
+            if blk is None:
+                continue
+            for item in getattr(blk, "matches_data", []):
+                if not isinstance(item, dict) or item.get("sig") is None:
+                    continue
+                raw_s = str(item.get("date", "")).strip()
+                fixed_s = re.sub(r"^(\d{2})\.(\d{2})0?(20\d{2})$", r"\1.\2.\3", raw_s)
+                digits = re.sub(r"\D", "", fixed_s)
+                if len(digits) == 8:
+                    dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[4:8]}"
+                elif len(digits) == 9 and digits[4] == "0":
+                    dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[5:9]}"
+                else:
+                    dt_s = fixed_s
+                try:
+                    dt_o = pd.to_datetime(dt_s, dayfirst=True)
+                except Exception:
+                    dt_o = pd.Timestamp.min
+                slots[sid].append({
+                    "dt": dt_o,
+                    "date": dt_s,
+                    "team": item.get("team", blk.team_name or sid),
+                    "df": item.get("df"),
+                    "sig": item["sig"],
+                })
+
+        if 3 > len(slots["main"]) or 3 > len(slots["cand_1"]):
+            messagebox.showwarning(
+                "Недостаточно матчей",
+                f"Для расчёта нужно от 3 до 5 загруженных матчей у каждой команды.\n"
+                f"Сейчас готово: Команда А — {len(slots['main'])} игр, Команда Б — {len(slots['cand_1'])} игр.",
+                parent=win,
+            )
+            return
+
+        w, _ = summarize_accuracy(df_holder["df"])
+        pa = analyze_team_steps(slots["main"], w)
+        pb = analyze_team_steps(slots["cand_1"], w)
+        res = evaluate_positional_matrix(pa, pb, w)
+
+        row_dict = {
+            "Дата": "", "Команда А": pa["team"], "Команда Б": pb["team"], "Факт счёт": "",
+            "Проверка": "⏳ Ждёт дату и счёт",
+            "Индекс А vs Б": f"{res['diff']:+.2f}",
+            "Сигнал модели (5 игр + Б.Г. Чирва)": res["sig"],
+            "Итоговый комментарий": res["comment"],
+            "Пошаговый разбор": res["steps_detail"],
+            "Игр в серии": f"{pa['n']} vs {pb['n']}",
+            "А: Серия (снизу вверх)": pa["dates"], "Б: Серия (снизу вверх)": pb["dates"],
+            "А: xT": res["xt_a"], "Б: xT": res["xt_b"],
+            "А: Стаб %": res["stab_a"], "Б: Стаб %": res["stab_b"],
+            "А: Тренд посл.": res["tr_a"], "Б: Тренд посл.": res["tr_b"],
+            "А: ЗА<=35м %": res["az_a"], "Б: ЗА<=35м %": res["az_b"],
+            "А: Штрафная %": res["bx_a"], "Б: Штрафная %": res["bx_b"],
+            "А: Линия (свеж.)": f"{res['ln_a']}м", "Б: Линия (свеж.)": f"{res['ln_b']}м",
+        }
+
+        df_cur = df_holder["df"]
+        target_idx = None
+        if not df_cur.empty and "Команда А" in df_cur.columns and "Команда Б" in df_cur.columns:
+            dup_mask = (
+                (df_cur["Команда А"].astype(str).str.strip() == pa["team"]) &
+                (df_cur["Команда Б"].astype(str).str.strip() == pb["team"]) &
+                (df_cur["Факт счёт"].astype(str).str.strip() == "")
+            )
+            if dup_mask.any():
+                target_idx = int(df_cur[dup_mask].index[-1])
+
+        if target_idx is not None:
+            for col_k, val_v in row_dict.items():
+                df_holder["df"].at[target_idx, col_k] = val_v
+            active_iid = str(target_idx)
+        else:
+            df_holder["df"] = pd.concat([df_holder["df"], pd.DataFrame([row_dict])], ignore_index=True).fillna("")
+            active_iid = str(len(df_holder["df"]) - 1)
+
+        save_db()
+        tree.selection_set(active_iid)
+        tree.focus(active_iid)
+        tree.see(active_iid)
+        comment_box.delete("1.0", tk.END)
+        comment_box.insert("1.0", f"{res['comment']}\n{res['steps_detail']}")
+
+    def apply_score():
+        sel = tree.selection()
+        if not sel:
+            messagebox.showwarning("Выберите матч", "Выделите строку в таблице, впишите Дату игры и Счёт.", parent=win)
+            return
+        dt_val = mdate_var.get().strip()
+        sc = score_var.get().strip().replace("-", ":")
+        if not dt_val or not re.fullmatch(r"\d+:\d+", sc):
+            messagebox.showwarning("Дата и счёт", "Укажите и Дату игры (ДД.ММ.ГГГГ), и Счёт (например 2:1).", parent=win)
+            return
+        idx = int(sel[0])
+        df_holder["df"].at[idx, "Дата"] = dt_val
+        df_holder["df"].at[idx, "Факт счёт"] = sc
+        for i, r in df_holder["df"].iterrows():
+            df_holder["df"].at[i, "Проверка"] = _evaluate_row_check(r)
+        save_db()
+    def delete_selected():
+        sel = tree.selection()
+        if not sel:
+            messagebox.showwarning("Выберите строку", "Выделите одну или несколько строк для удаления.", parent=win)
+            return
+        if not messagebox.askyesno("Удаление", f"Удалить выбранные записи ({len(sel)}) из базы?", parent=win):
+            return
+        df_holder["df"] = df_holder["df"].drop(index=[int(x) for x in sel]).reset_index(drop=True)
+        save_db()
+
+    def export_xls_db():
+        if df_holder["df"].empty:
+            return
+        sp = filedialog.asksaveasfilename(parent=win, defaultextension=".xls", initialfile="Football_Self_Learning_DB", filetypes=[("Excel 2003 (*.xls)", "*.xls")])
+        if sp:
+            exp_df = df_holder["df"].copy()
+            for col in exp_df.columns:
+                exp_df[col] = exp_df[col].astype(str).str.replace("Δ", "d", regex=False)
+                if col not in ("Дата", "Команда А", "Команда Б", "Сигнал модели (5 игр + Б.Г. Чирва)", "Итоговый комментарий", "Пошаговый разбор", "Проверка"):
+                    exp_df[col] = exp_df[col].apply(lambda v: f"'{v}" if re.match(r"^[+-]?\d+[./]\d+$", v.strip()) else v)
+            roles = ["verdict" if "✅" in str(x) else ("team_a" if "❌" in str(x) else "norm") for x in exp_df["Проверка"]]
+            save_football_reports(exp_df, sp, sheet_name="База_Обучения", row_roles=roles)
+            messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}.xls", parent=win)
+
+    def import_scores_from_file():
+        p = filedialog.askopenfilename(
+            parent=win,
+            title="Выберите CSV или XLS файл с проставленными датами и счетами",
+            filetypes=[("CSV / Excel 2003", "*.csv;*.xls;*.html"), ("Все файлы", "*.*")],
+        )
+        if not p:
+            return
+        imp = None
+        if p.lower().endswith((".xls", ".html", ".htm")):
+            try:
+                tables = pd.read_html(p, encoding="utf-8")
+                if tables:
+                    imp = tables[0].astype(str)
+            except Exception:
+                imp = None
+        if imp is None:
+            for enc in ("utf-8-sig", "cp1251", "utf-8"):
+                try:
+                    imp = pd.read_csv(p, sep=";", encoding=enc, dtype=str, keep_default_na=False)
+                    break
+                except Exception:
+                    continue
+        if imp is None or imp.empty or "Команда А" not in imp.columns or "Факт счёт" not in imp.columns:
+            messagebox.showwarning("Ошибка формата", "В файле не найдены столбцы «Команда А», «Команда Б» и «Факт счёт».", parent=win)
+            return
+
+        imp = imp.fillna("").replace({"nan": "", "NaN": ""})
+        updated_cnt = 0
+        for _, r_imp in imp.iterrows():
+            ta_i = str(r_imp.get("Команда А", "")).strip()
+            tb_i = str(r_imp.get("Команда Б", "")).strip()
+            dt_i = str(r_imp.get("Дата", "")).strip()
+            sc_i = str(r_imp.get("Факт счёт", "")).strip().replace("-", ":")
+            if not ta_i or not tb_i or not dt_i or not re.fullmatch(r"\d+:\d+", sc_i):
+                continue
+            mask = (
+                (df_holder["df"]["Команда А"].astype(str).str.strip() == ta_i) &
+                (df_holder["df"]["Команда Б"].astype(str).str.strip() == tb_i)
+            )
+            if mask.any():
+                idx = df_holder["df"][mask].index[-1]
+                df_holder["df"].at[idx, "Дата"] = dt_i
+                df_holder["df"].at[idx, "Факт счёт"] = sc_i
+                updated_cnt += 1
+
+        for i, r in df_holder["df"].iterrows():
+            df_holder["df"].at[i, "Проверка"] = _evaluate_row_check(r)
+
+        save_db()
+        messagebox.showinfo("Импорт завершён", f"Обновлено завершённых матчей: {updated_cnt}. Статистика пересчитана.", parent=win)
+
+    tk.Button(bar, text="➕ Рассчитать текущие 2 команды", bg="#5865f2", fg="white", font=("Arial", 8, "bold"), command=add_current_from_app).pack(side=tk.LEFT, padx=(0, 8))
+    tk.Label(bar, text="Дата игры:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
+    tk.Entry(bar, textvariable=mdate_var, width=10, bg="#1e2124", fg="white", insertbackground="white", exportselection=False).pack(side=tk.LEFT, padx=(3, 6))
+    tk.Label(bar, text="Счёт:", bg="#282b30", fg="#dcddde", font=("Arial", 8)).pack(side=tk.LEFT)
+    tk.Entry(bar, textvariable=score_var, width=6, bg="#1e2124", fg="white", insertbackground="white", exportselection=False).pack(side=tk.LEFT, padx=(3, 6))
+    tk.Button(bar, text="💾 Записать дату и счёт", bg="#3ba55c", fg="white", font=("Arial", 8, "bold"), command=apply_score).pack(side=tk.LEFT, padx=3)
+    tk.Button(bar, text="🗑 Удалить выбранное", bg="#ed4245", fg="white", font=("Arial", 8, "bold"), command=delete_selected).pack(side=tk.LEFT, padx=4)
+    tk.Button(bar, text="📊 В Excel 2003 (.xls)", bg="#faa61a", fg="#18191c", font=("Arial", 8, "bold"), command=export_xls_db).pack(side=tk.RIGHT)
+    tk.Button(bar, text="📥 Импорт счётов (CSV/XLS)", bg="#4f545c", fg="white", font=("Arial", 8, "bold"), command=import_scores_from_file).pack(side=tk.RIGHT, padx=(0, 6))
+
+    refresh_view()
