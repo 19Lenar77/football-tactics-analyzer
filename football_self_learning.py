@@ -638,6 +638,32 @@ def open_self_learning_dialog(app):
             comment_box.insert("1.0", f"{res['comment']}\n{res['steps_detail']}")
         except Exception as err:
             messagebox.showerror("Ошибка расчёта", str(err), parent=win)
+    def apply_score():
+        sel = tree.selection()
+        if not sel:
+            messagebox.showwarning("Выберите матч", "Выделите строку в таблице, впишите Дату игры и Счёт.", parent=win)
+            return
+        dt_val = mdate_var.get().strip()
+        sc = score_var.get().strip().replace("-", ":")
+        if not dt_val or not re.fullmatch(r"\d+:\d+", sc):
+            messagebox.showwarning("Дата и счёт", "Укажите и Дату игры (ДД.ММ.ГГГГ), и Счёт (например 2:1).", parent=win)
+            return
+        idx = int(sel[0])
+        df_holder["df"].at[idx, "Дата"] = dt_val
+        df_holder["df"].at[idx, "Факт счёт"] = sc
+        for i, r in df_holder["df"].iterrows():
+            df_holder["df"].at[i, "Проверка"] = _evaluate_row_check(r)
+        save_db()
+
+    def delete_selected():
+        sel = tree.selection()
+        if not sel:
+            messagebox.showwarning("Выберите строку", "Выделите одну или несколько строк для удаления.", parent=win)
+            return
+        if not messagebox.askyesno("Удаление", f"Удалить выбранные записи ({len(sel)}) из базы?", parent=win):
+            return
+        df_holder["df"] = df_holder["df"].drop(index=[int(x) for x in sel]).reset_index(drop=True)
+        save_db()
 
     def export_xls_db():
         if df_holder["df"].empty:
@@ -652,7 +678,6 @@ def open_self_learning_dialog(app):
             roles = ["verdict" if "✅" in str(x) else ("team_a" if "❌" in str(x) else "norm") for x in exp_df["Проверка"]]
             save_football_reports(exp_df, sp, sheet_name="База_Обучения", row_roles=roles)
             messagebox.showinfo("Сохранено", f"База сохранена для Excel 2003:\n{sp}.xls", parent=win)
-
     def import_scores_from_file():
         p = filedialog.askopenfilename(
             parent=win,
