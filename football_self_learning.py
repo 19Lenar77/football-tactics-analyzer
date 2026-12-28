@@ -126,7 +126,6 @@ def analyze_team_steps(items_list, w):
 
         tau_val = passes / (100.0 * max(xt_val * np.sqrt(max(box, 0.5)), 0.5))
 
-        # Контекстная оценка xT: отделяем "навал проигрывающего" от реального класса
         eff_xt = xt_val
         if gf >= 0 and ga >= 0 and ga > gf and xt_val > 2.8:
             eff_xt = round(2.8 + (xt_val - 2.8) * 0.45, 2)
@@ -174,33 +173,42 @@ def analyze_team_steps(items_list, w):
     az_w = float(sum(wk * s["raw"].get("att_zone_pct", 20.0) for wk, s in zip(w_steps, step_records)))
     bx_w = float(sum(wk * s["raw"].get("box_pct", 5.0) for wk, s in zip(w_steps, step_records)))
     ln_w = float(sum(wk * s["raw"].get("avg_x", 52.5) for wk, s in zip(w_steps, step_records)))
+    poss_w = float(sum(wk * s["raw"].get("poss", 50.0) for wk, s in zip(w_steps, step_records)))
     passes_w = float(sum(wk * s["raw"].get("passes", 360.0) for wk, s in zip(w_steps, step_records)))
     ster_w = float(sum(wk * s["sterility"] for wk, s in zip(w_steps, step_records)))
 
-    # 1. АВТОМАТИЧЕСКИЙ БИЛЛИНГ КЛАССА КОМАНДЫ (результаты + голы + контроль территории)
+    # 1. АВТОМАТИЧЕСКИЙ БИЛЛИНГ КЛАССА КОМАНДЫ (работает как при наличии голов, так и при gf == -1)
     wins = sum(1 for s in step_records if s["gf"] >= 0 and s["gf"] > s["ga"])
     draws = sum(1 for s in step_records if s["gf"] >= 0 and s["gf"] == s["ga"])
     losses = sum(1 for s in step_records if s["gf"] >= 0 and s["ga"] > s["gf"])
-    known_games = wins + draws + losses
+
+    # Территориальный и игровой класс (владение, культура паса, контроль чужой половины, качество в штрафной)
+    ctrl_billing = (
+        (poss_w - 50.0) * 0.42 +
+        (passes_w - 380.0) * 0.025 +
+        (ln_w - 51.0) * 0.85 +
+        max(0.0, bx_w - 3.5) * 1.15 -
+        max(0.0, ster_w - 17.5) * 0.25
+    )
 
     res_pts = 0.0
     gd_w = 0.0
+    w_known = 0.0
     for wk, s in zip(w_steps, step_records):
         if s["gf"] >= 0 and s["ga"] >= 0:
             pts = 3.0 if s["gf"] > s["ga"] else (1.0 if s["gf"] == s["ga"] else -1.5)
             res_pts += wk * pts
             gd_w += wk * (s["gf"] - s["ga"])
+            w_known += wk
 
-    # Базовый биллинг объединяет реальные очки/голы серии и позиционный контроль мяча
-    billing_score = (
-        res_pts * 3.80 +
-        gd_w * 2.40 +
-        max(0.0, ln_w - 50.0) * 0.55 +
-        max(0.0, passes_w - 380.0) * 0.015 +
-        bx_w * 0.90
-    )
-    is_top_billing = (billing_score >= 9.5 and losses == 0) or (billing_score >= 11.0 and wins >= 2)
-    is_weak_billing = (1.5 >= billing_score) or (losses >= 3)
+    if w_known > 0:
+        results_billing = (res_pts / w_known) * 3.40 + (gd_w / w_known) * 2.20
+        billing_score = ctrl_billing + results_billing
+    else:
+        billing_score = ctrl_billing * 1.45
+
+    is_top_billing = (billing_score >= 8.5 and losses == 0) or (billing_score >= 10.5 and 1 >= losses)
+    is_weak_billing = (1.0 >= billing_score) or (losses >= 3)
 
     # 2. НАПРАВЛЕННЫЙ НЕЛИНЕЙНЫЙ ШУМ (флуктуации последних 2 игр относительно медианного почерка)
     med_xt = float(np.median([s["eff_xt"] for s in step_records]))
@@ -224,14 +232,12 @@ def analyze_team_steps(items_list, w):
     is_fearful = (tau_shift >= 0.20)
     is_bold = (-0.15 >= tau_shift and eff_xt_w >= 2.70)
 
-    # Конструктивный шум прорыва (xi_plus): скачок остроты и вертикальности относительно собственной медианы
     xi_plus = 0.0
     if late_xt > med_xt * 1.12 and late_bx >= med_bx:
         xi_plus += 3.0
     if is_bold:
         xi_plus += 2.0
 
-    # Деструктивный шум распада (xi_minus): суета, передержка, разрыв линий, навал отчаяния в проигрышах
     xi_minus = 0.0
     if is_panic:
         xi_minus += 4.5
@@ -240,9 +246,8 @@ def analyze_team_steps(items_list, w):
     if is_split:
         xi_minus += 2.2
     if losses >= 2 and any(s["ga"] > s["gf"] and s["xt"] > 3.1 for s in step_records[-2:]):
-        xi_minus += 2.5  # шум безнадёжного навала в проигранных играх
+        xi_minus += 2.5
 
-    # Эмоциональный маятник (с защитой побеждающего лидера от ложного штрафа за "перегрев")
     recent_g = [s for s in step_records[-3:] if s["gf"] >= 0]
     luck_delta = float(sum(s["gf"] - 0.42 * s["eff_xt"] for s in recent_g)) if recent_g else 0.0
     last_s = step_records[-1]
@@ -255,7 +260,6 @@ def analyze_team_steps(items_list, w):
     e_drain = ((passes_w / 420.0) + (az_w / 24.0)) * (6.0 / max(avg_rest_days, 2.5))
     fatigue_pen = 1.2 if (e_drain >= 2.15 and is_top_billing) else (2.5 if e_drain >= 2.05 else 0.0)
 
-    # Ловушка высокой линии срабатывает только если лидер реально потерял управляемость (нет побед в свежих турах + деструктивный шум)
     recent_wins = sum(1 for s in step_records[-2:] if s["gf"] >= 0 and s["gf"] > s["ga"])
     high_line_vuln = (
         ln_w >= w["trap_line"] and
@@ -278,7 +282,6 @@ def analyze_team_steps(items_list, w):
         fatigue_pen
     )
 
-    # Набор тегов для дифференциального сравнения (без дублей и двойных стандартов)
     tags_plus = set()
     tags_minus = set()
     if is_top_billing:
@@ -324,23 +327,6 @@ def analyze_team_steps(items_list, w):
         "tags_minus": tags_minus,
         "ln_w": round(ln_w, 1),
     }
-_PLUS_TEXT = {
-    "billing_top": "превосходит соперника по классу и стабильности побед в серии",
-    "auto": "слаженно и остро доводит мяч в центр штрафной",
-    "surge": "поймала импульс прорыва и атакует смело, без лишней возни",
-    "spring": "создаёт много моментов и заряжена на прорыв реализации",
-}
-
-_MINUS_TEXT = {
-    "billing_weak": "уступает в классе и часто теряет очки в последних турах",
-    "panic": "сбивается на суетливые передачи без реальной остроты",
-    "fearful": "перестраховывается и затягивает розыгрыш поперёк поля",
-    "split": "допускает опасный разрыв между защитой и нападением",
-    "overheated": "в прошлых играх забивала неочевидные мячи и рискует сбавить обороты",
-    "hangover": "может выйти расслабленной после крупной победы на коротком отдыхе",
-    "fatigue": "накопила усталость из-за плотного календаря",
-    "high_line": "слишком высоко открывает тылы при потере структуры",
-}
 
 def _build_human_summary(fav, und, prof_fav, prof_und, mode):
     """Формирует прямой, чистый прогноз на русском языке без двойных стандартов и без оговорок."""
