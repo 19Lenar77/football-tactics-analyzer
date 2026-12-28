@@ -522,8 +522,15 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
         weather_note = str(up_ctx.get("weather_note", ""))
     else:
         w_mult, weather_note = _fetch_open_meteo_factor(city_name, match_date)
-
     raw_net = prof_a["power"] - prof_b["power"]
+    home_6 = str(up_ctx.get("home_team", "")).strip().lower()
+    if home_6:
+        ta_l, tb_l = ta.strip().lower(), tb.strip().lower()
+        if (home_6 in ta_l or ta_l in home_6) and not (home_6 in tb_l or tb_l in home_6):
+            raw_net += 3.2
+        elif (home_6 in tb_l or tb_l in home_6) and not (home_6 in ta_l or ta_l in home_6):
+            raw_net -= 3.2
+
     if 1.0 > w_mult:
         ctrl_diff = prof_a["ctrl_index"] - prof_b["ctrl_index"]
         raw_net = raw_net - ctrl_diff * (1.0 - w_mult)
