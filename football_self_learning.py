@@ -76,16 +76,27 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         return 1.0, ""
 
 def _extract_squad_set(df_match):
-    """Извлекает множество игроков стартового состава из CSV шага."""
+    """Извлекает множество уникальных ID игроков стартового состава (до 11 игроков)."""
     if df_match is None or len(df_match) == 0:
         return set()
     p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
-    for col in ("player_id", "id", "player_name", "name", "player"):
+    if "event" in p_df.columns:
+        p_df = p_df[p_df["event"].astype(str) != "shot"]
+    for col in ("track_id", "player_id", "id", "player_name", "name", "player"):
         if col in p_df.columns:
-            vals = [str(v).strip().lower() for v in p_df[col].dropna().tolist() if str(v).strip() and str(v).strip().lower() not in ("nan", "none", "player")]
-            if len(vals) >= 7:
-                return set(vals[:11])
+            unique_ids = []
+            seen = set()
+            for v in p_df[col].dropna().tolist():
+                s_val = str(v).strip().lower()
+                if s_val and s_val not in ("0", "0.0", "nan", "none", "player") and s_val not in seen:
+                    seen.add(s_val)
+                    unique_ids.append(s_val)
+                if len(unique_ids) >= 11:
+                    break
+            if len(unique_ids) >= 7:
+                return set(unique_ids)
     return set()
+
 
 def _compute_shannon_entropy(df_match):
     """Пространственная структура (0..1) по 24 зонам поля."""
