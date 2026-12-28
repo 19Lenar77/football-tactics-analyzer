@@ -725,7 +725,7 @@ class FootballTacticsApp:
                     if len(p_up) >= 1:
                         self.upcoming_context["home_team"] = p_up[0]
 
-            )
+            
             indexed_metadata = {}
             for item in manifest_matches:
                 if isinstance(item, dict) and item.get("slot_id") is not None:
