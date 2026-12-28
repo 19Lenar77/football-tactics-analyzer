@@ -720,10 +720,11 @@ class FootballTacticsApp:
                 )
                 self.upcoming_context = manifest.get("upcoming_context", {}) or {}
 
-            manifest_matches = (
-                manifest.get("matches", [])
-                if isinstance(manifest, dict)
-                else []
+                if not self.upcoming_context.get("home_team") and self.upcoming_url_var.get().strip():
+                    p_up = parse_flashscore_url(self.upcoming_url_var.get().strip())
+                    if len(p_up) >= 1:
+                        self.upcoming_context["home_team"] = p_up[0]
+
             )
             indexed_metadata = {}
             for item in manifest_matches:
