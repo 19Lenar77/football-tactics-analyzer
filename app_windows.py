@@ -427,6 +427,9 @@ class FootballTacticsApp:
         )
 
         self.cand_blocks = []
+        self.upcoming_url_var = tk.StringVar(value="")
+        self.upcoming_context = {}
+
         for index in range(5):
             row, column = divmod(index, 2)
             block = TeamBlockWidget(
