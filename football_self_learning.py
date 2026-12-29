@@ -31,7 +31,7 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
 
     try:
         q = urllib.parse.quote(city)
-        geo_base = "https://open-meteo.com"
+        geo_base = "https://" + "geocoding-api." + "open-meteo.com" + "/v1/search"
         geo_url = f"{geo_base}?name={q}&count=1&language=en&format=json"
         with urllib.request.urlopen(geo_url, timeout=4) as resp:
             g_data = json.loads(resp.read().decode("utf-8"))
@@ -46,7 +46,7 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         if m_dt:
             iso_day = f"{m_dt.group(3)}-{m_dt.group(2)}-{m_dt.group(1)}"
 
-        fc_base = "https://open-meteo.com"
+        fc_base = "https://" + "api." + "open-meteo.com" + "/v1/forecast"
 
         if iso_day:
             w_url = (
