@@ -441,8 +441,7 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
     box_f = float(np.clip(box / 5.0, 0.30, 1.55))
     m2 = float(np.clip(ctrl_f * (0.50 + 0.50 * line_f) * struct_f * (0.55 + 0.45 * box_f), 0.20, 1.65))
 
-    # M3: Асимметричный фланговый перегруз (фланговые коридоры атаки + ширина доставки в финальную треть)
-    asym_y = 0.0
+    # M3: Асимметричный фланговый перегруз (считаем по реальному превышению фланговой доли над базой 22%)
     dominant_flank = "center"
     if df_match is not None and len(df_match) > 0 and "field_x" in df_match.columns and "field_y" in df_match.columns:
         p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
@@ -451,24 +450,22 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
         att_m = xs >= 65.0
         if int(np.sum(att_m)) >= 5:
             y_att = ys[att_m]
-            asym_y = float(np.std(y_att))
             left_sh = float(np.mean(18.0 > y_att))
             right_sh = float(np.mean(y_att > 50.0))
             if left_sh > right_sh + 0.04:
                 dominant_flank = "left"
             elif right_sh > left_sh + 0.04:
                 dominant_flank = "right"
-    flank_intensity = float(np.clip(flank_pct / 20.0, 0.25, 1.65))
-    spread_y_f = float(np.clip(asym_y / 16.0, 0.65, 1.35))
-    m3 = float(np.clip(flank_intensity * spread_y_f, 0.20, 1.65))
+    flank_excess = float(np.clip((flank_pct - 16.0) / 14.0, 0.15, 1.55))
+    m3 = float(np.clip(flank_excess * (0.75 + 0.25 * (eff_xt / 3.2)), 0.15, 1.55))
 
     # M4: Железный монолит / Антихрупкость (компактный блок + низкая/средняя линия + надёжная оборона)
-    compact_f = float(np.clip((39.0 - spread_val) / 9.5, 0.15, 1.6))
-    low_f = float(np.clip((54.5 - line) / 8.0, 0.25, 1.55))
-    clean_f = 1.38 if (ga == 0) else (1.10 if ga == 1 else (0.58 if ga >= 2 else 0.98))
-    m4 = float(np.clip((0.50 + 0.65 * compact_f) * low_f * clean_f, 0.20, 1.65))
+    compact_f = float(np.clip((41.0 - spread_val) / 10.5, 0.15, 1.6))
+    low_f = float(np.clip((55.0 - line) / 8.5, 0.25, 1.55))
+    clean_f = 1.40 if (ga == 0) else (1.12 if ga == 1 else (0.55 if ga >= 2 else 0.98))
+    m4 = float(np.clip((0.50 + 0.65 * compact_f) * low_f * clean_f, 0.15, 1.60))
 
-    # M5: Гравитация лидера / Ударный фокус в штрафной (по player_key или по концентрации входов в штрафную)
+    # M5: Гравитация лидера (работает строго при наличии реальных player_key, без слепых подстановок)
     if p_stats and len(p_stats) >= 5:
         xts = np.array([v["xt_sum"] for v in p_stats.values()], dtype=float)
         tot_xt_p = float(np.sum(xts))
@@ -478,11 +475,10 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
             hhi = float(np.sum(shares ** 2))
             m5 = float(np.clip((top2_share - 0.20) / 0.22, 0.20, 1.6)) * (0.75 + 2.4 * hhi) * (eff_xt / 3.0)
         else:
-            m5 = 0.55
+            m5 = 0.0
     else:
-        box_focus = box / max(az, 1.0)
-        shot_focus = float(np.clip(shots / 12.0, 0.35, 1.5))
-        m5 = float(np.clip((box_focus / 0.28) * shot_focus * (eff_xt / 3.1), 0.25, 1.65))
+        m5 = 0.0
+
 
     return {
         "M1": round(float(m1), 4),
@@ -571,13 +567,13 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
         eta_human *= 1.12
         human_notes.append("свежая кровь усилила игровой ритм")
 
-    early_xt = float(np.mean([st["eff_xt"] for st in step_records[:-2]])) if n >= 3 else eff_xt_w
-    late_xt = float(np.mean([st["eff_xt"] for st in step_records[-2:]]))
-    if spread_late > 46.5 and early_xt * 0.90 > late_xt:
-        eta_human *= 0.86
-        human_notes.append("разрыв между обороной и атакой снизил командную связность")
+    # Безусловный нелинейный штраф за тактический разрыв линий (если защита и атака растянуты > 41 м)
+    if spread_late > 41.0:
+        spread_pen = float(np.exp(-0.022 * (spread_late - 41.0)))
+        eta_human *= spread_pen
+        human_notes.append(f"растянутые линии ({spread_late:.1f}м) ослабили командную связность")
 
-    eta_human = round(float(np.clip(eta_human, 0.58, 1.22)), 3)
+    eta_human = round(float(np.clip(eta_human, 0.52, 1.22)), 3)
     f_final = round(float(w_feats[r_star] * eta_human * (1.0 + 0.45 * gamma)), 4)
 
     flanks = [st["levers"]["dominant_flank"] for st in step_records[-3:]]
@@ -589,7 +585,7 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
             human_notes.append(f"связующий {b_lbl} и костяк в строю")
         else:
             last_ln = round(float(step_records[-1]["raw"].get("avg_x", 52.5)), 1)
-            human_notes.append(f"плотная связка линий ({spread_late:.1f}м, линия {last_ln}м)")
+            human_notes.append(f"компактный блок ({spread_late:.1f}м, линия {last_ln}м)")
 
     return {
         "r_star": r_star,
