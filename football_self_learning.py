@@ -600,13 +600,8 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
 
 
 def summarize_accuracy(hist_df):
-
-
-
-
     """Честный подсчёт точности прогнозов по завершённым матчам базы."""
-       
-        w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 54.5, "bus_line": 51.5}
+    w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 54.5, "bus_line": 51.5}
     if hist_df is None or hist_df.empty or "Факт счёт" not in hist_df.columns:
         return w, "Готов к анализу (Составы + Баланс xT/обороны + Погода) | 0 завершённых матчей"
 
