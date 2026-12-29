@@ -426,19 +426,22 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
     box = float(raw_info.get("box_pct", 5.0))
     flank_pct = float(raw_info.get("flank_att_pct", 20.0))
 
-    # M1: Кинжальный вертикальный удар
-    vert_eff = float(np.clip((48.0 - pps) / 22.0, 0.0, 1.8))
-    counter_boost = 1.35 if 49.0 > poss else (1.0 if 56.0 > poss else 0.72)
-    m1 = (eff_xt / 2.8) * (0.65 + 0.55 * vert_eff) * counter_boost
+    az = float(raw_info.get("att_zone_pct", 20.0))
+    shots = float(raw_info.get("shots", 10.0))
 
-    # M2: Позиционное удушение
-    ctrl_f = float(np.clip((poss - 46.0) / 16.0, 0.0, 1.6))
-    line_f = float(np.clip((line - 49.0) / 8.0, 0.0, 1.5))
-    struct_f = float(np.clip((0.88 - h_val) / 0.16, 0.35, 1.35))
-    box_f = float(np.clip(box / 5.5, 0.25, 1.6))
-    m2 = ctrl_f * (0.55 + 0.45 * line_f) * struct_f * (0.6 + 0.4 * box_f)
+    # M1: Кинжальный вертикальный удар (только при реальной вертикальности и низком/среднем владении)
+    vert_eff = float(np.clip((44.0 - pps) / 24.0, 0.0, 1.5))
+    counter_boost = 1.25 if 47.0 > poss else (0.95 if 54.0 > poss else 0.55)
+    m1 = float(np.clip((eff_xt / 3.4) * (0.50 + 0.55 * vert_eff) * counter_boost, 0.20, 1.65))
 
-    # M3: Асимметричный фланговый перегруз
+    # M2: Позиционное удушение (контроль мяча + высокая линия + структура + штрафная)
+    ctrl_f = float(np.clip((poss - 44.0) / 14.0, 0.0, 1.6))
+    line_f = float(np.clip((line - 48.0) / 7.5, 0.20, 1.5))
+    struct_f = float(np.clip((0.88 - h_val) / 0.16, 0.45, 1.35))
+    box_f = float(np.clip(box / 5.0, 0.30, 1.55))
+    m2 = float(np.clip(ctrl_f * (0.50 + 0.50 * line_f) * struct_f * (0.55 + 0.45 * box_f), 0.20, 1.65))
+
+    # M3: Асимметричный фланговый перегруз (фланговые коридоры атаки + ширина доставки в финальную треть)
     asym_y = 0.0
     dominant_flank = "center"
     if df_match is not None and len(df_match) > 0 and "field_x" in df_match.columns and "field_y" in df_match.columns:
@@ -448,23 +451,24 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
         att_m = xs >= 65.0
         if int(np.sum(att_m)) >= 5:
             y_att = ys[att_m]
-            mean_ya = float(np.mean(y_att))
-            asym_y = abs(mean_ya - 34.0)
+            asym_y = float(np.std(y_att))
             left_sh = float(np.mean(18.0 > y_att))
             right_sh = float(np.mean(y_att > 50.0))
-            if left_sh > right_sh + 0.05:
+            if left_sh > right_sh + 0.04:
                 dominant_flank = "left"
-            elif right_sh > left_sh + 0.05:
+            elif right_sh > left_sh + 0.04:
                 dominant_flank = "right"
-    m3 = float(np.clip(flank_pct / 24.0, 0.2, 1.7)) * (0.65 + min(asym_y / 7.5, 0.95))
+    flank_intensity = float(np.clip(flank_pct / 20.0, 0.25, 1.65))
+    spread_y_f = float(np.clip(asym_y / 16.0, 0.65, 1.35))
+    m3 = float(np.clip(flank_intensity * spread_y_f, 0.20, 1.65))
 
-    # M4: Железный монолит / Антихрупкость
-    compact_f = float(np.clip((38.0 - spread_val) / 10.0, 0.0, 1.6))
-    low_f = float(np.clip((53.5 - line) / 7.5, 0.25, 1.5))
-    clean_f = 1.35 if (ga == 0) else (1.05 if ga == 1 else (0.55 if ga >= 2 else 0.95))
-    m4 = (0.55 + 0.65 * compact_f) * low_f * clean_f
+    # M4: Железный монолит / Антихрупкость (компактный блок + низкая/средняя линия + надёжная оборона)
+    compact_f = float(np.clip((39.0 - spread_val) / 9.5, 0.15, 1.6))
+    low_f = float(np.clip((54.5 - line) / 8.0, 0.25, 1.55))
+    clean_f = 1.38 if (ga == 0) else (1.10 if ga == 1 else (0.58 if ga >= 2 else 0.98))
+    m4 = float(np.clip((0.50 + 0.65 * compact_f) * low_f * clean_f, 0.20, 1.65))
 
-    # M5: Гравитация лидера / Индивидуальный взрыв
+    # M5: Гравитация лидера / Ударный фокус в штрафной (по player_key или по концентрации входов в штрафную)
     if p_stats and len(p_stats) >= 5:
         xts = np.array([v["xt_sum"] for v in p_stats.values()], dtype=float)
         tot_xt_p = float(np.sum(xts))
@@ -472,11 +476,13 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
             shares = np.sort(xts / tot_xt_p)[::-1]
             top2_share = float(np.sum(shares[:2]))
             hhi = float(np.sum(shares ** 2))
-            m5 = float(np.clip((top2_share - 0.22) / 0.24, 0.0, 1.6)) * (0.7 + 2.5 * hhi) * (eff_xt / 2.7)
+            m5 = float(np.clip((top2_share - 0.20) / 0.22, 0.20, 1.6)) * (0.75 + 2.4 * hhi) * (eff_xt / 3.0)
         else:
-            m5 = 0.6
+            m5 = 0.55
     else:
-        m5 = 0.65
+        box_focus = box / max(az, 1.0)
+        shot_focus = float(np.clip(shots / 12.0, 0.35, 1.5))
+        m5 = float(np.clip((box_focus / 0.28) * shot_focus * (eff_xt / 3.1), 0.25, 1.65))
 
     return {
         "M1": round(float(m1), 4),
@@ -582,7 +588,8 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
         if b_lbl:
             human_notes.append(f"связующий {b_lbl} и костяк в строю")
         else:
-            human_notes.append("основной состав сохранён")
+            last_ln = round(float(step_records[-1]["raw"].get("avg_x", 52.5)), 1)
+            human_notes.append(f"плотная связка линий ({spread_late:.1f}м, линия {last_ln}м)")
 
     return {
         "r_star": r_star,
@@ -600,10 +607,10 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
 
 
 def summarize_accuracy(hist_df):
-    """Честный подсчёт точности прогнозов по завершённым матчам базы."""
+    """Честный подсчёт точности и байесовская самокалибровка весов по завершённым матчам базы."""
     w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 54.5, "bus_line": 51.5}
     if hist_df is None or hist_df.empty or "Факт счёт" not in hist_df.columns:
-        return w, "Готов к анализу (Составы + Баланс xT/обороны + Погода) | 0 завершённых матчей"
+        return w, "Готов к анализу (5 фишек + Граф составов + Погода) | 0 завершённых матчей"
 
     valid_mask = (
         hist_df["Дата"].astype(str).str.strip().ne("") &
@@ -611,17 +618,45 @@ def summarize_accuracy(hist_df):
     )
     played = hist_df[valid_mask].copy()
     if played.empty:
-        return w, "Готов к анализу (Составы + Баланс xT/обороны + Погода) | 0 завершённых матчей"
+        return w, "Готов к анализу (5 фишек + Граф составов + Погода) | 0 завершённых матчей"
 
     chk_col = played["Проверка"].astype(str) if "Проверка" in played.columns else pd.Series([], dtype=str)
     hits = int(chk_col.str.contains("✅", na=False).sum())
     misses = int(chk_col.str.contains("❌", na=False).sum())
     active = hits + misses
+
+    # Реальная адаптация весов по завершённым играм базы (начиная с 3 игр)
+    xt_hits = 0
+    zone_hits = 0
+    eval_cnt = 0
+    for _, r in played.iterrows():
+        try:
+            ga, gb = [int(x) for x in str(r["Факт счёт"]).split(":")]
+            xta = float(str(r.get("А: xT", "0")).replace("'", "").replace(",", "."))
+            xtb = float(str(r.get("Б: xT", "0")).replace("'", "").replace(",", "."))
+            aza = float(str(r.get("А: ЗА<=35м %", "0")).replace("'", "").replace(",", ".")) + 2.0 * float(str(r.get("А: Штрафная %", "0")).replace("'", "").replace(",", "."))
+            azb = float(str(r.get("Б: ЗА<=35м %", "0")).replace("'", "").replace(",", ".")) + 2.0 * float(str(r.get("Б: Штрафная %", "0")).replace("'", "").replace(",", "."))
+            if (xta > xtb and ga >= gb) or (xtb > xta and gb >= ga):
+                xt_hits += 1
+            if (aza > azb and ga >= gb) or (azb > aza and gb >= ga):
+                zone_hits += 1
+            eval_cnt += 1
+        except Exception:
+            continue
+
+    if eval_cnt >= 3:
+        alpha = min(eval_cnt / 25.0, 0.55)
+        acc_xt = xt_hits / float(eval_cnt)
+        acc_zn = zone_hits / float(eval_cnt)
+        w["w_xt"] = round((1.0 - alpha) * 1.35 + alpha * (0.95 + acc_xt * 0.85), 2)
+        w["w_eff"] = round((1.0 - alpha) * 1.00 + alpha * (0.75 + acc_zn * 0.65), 2)
+
     if active == 0:
         return w, f"Готов к анализу | Завершено игр: {len(played)}"
     acc = hits / active * 100.0
-    return w, f"Точность прогнозов: {hits} из {active} ({acc:.1f}%) | Завершено игр: {len(played)}"
-def analyze_team_steps(items_list, w):
+    return w, f"Точность: {hits} из {active} ({acc:.1f}%) | Веса: xT={w['w_xt']}, Зоны={w['w_eff']} | Игр: {len(played)}"
+
+    def analyze_team_steps(items_list, w):
     """Симметричный анализ серии (3..5 игр снизу вверх): составы + баланс атаки/обороны + нелинейный шум."""
     seq = sorted(items_list, key=lambda x: x["dt"])[-5:]
     n = len(seq)
