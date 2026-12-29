@@ -435,13 +435,13 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
     m1 = float(np.clip((eff_xt / 3.4) * (0.50 + 0.55 * vert_eff) * counter_boost, 0.20, 1.65))
 
     # M2: Позиционное удушение (контроль мяча + высокая линия + структура + штрафная)
-    ctrl_f = float(np.clip((poss - 44.0) / 14.0, 0.0, 1.6))
-    line_f = float(np.clip((line - 48.0) / 7.5, 0.20, 1.5))
-    struct_f = float(np.clip((0.88 - h_val) / 0.16, 0.45, 1.35))
-    box_f = float(np.clip(box / 5.0, 0.30, 1.55))
-    m2 = float(np.clip(ctrl_f * (0.50 + 0.50 * line_f) * struct_f * (0.55 + 0.45 * box_f), 0.20, 1.65))
+    ctrl_f = float(np.clip((poss - 46.0) / 12.0, 0.0, 1.65))
+    line_f = float(np.clip((line - 49.0) / 7.0, 0.35, 1.45))
+    struct_f = float(np.clip((0.92 - h_val) / 0.18, 0.65, 1.30))
+    box_f = float(np.clip(box / 4.8, 0.50, 1.50))
+    m2 = float(np.clip((ctrl_f ** 0.75) * (0.55 + 0.45 * line_f) * (0.60 + 0.40 * struct_f) * (0.60 + 0.40 * box_f), 0.15, 1.65))
 
-    # M3: Асимметричный фланговый перегруз (считаем по реальному превышению фланговой доли над базой 22%)
+    # M3: Асимметричный фланговый перегруз (считаем превышение над базовым уровнем 26%)
     dominant_flank = "center"
     if df_match is not None and len(df_match) > 0 and "field_x" in df_match.columns and "field_y" in df_match.columns:
         p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
@@ -456,7 +456,7 @@ def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, 
                 dominant_flank = "left"
             elif right_sh > left_sh + 0.04:
                 dominant_flank = "right"
-    flank_excess = float(np.clip((flank_pct - 16.0) / 14.0, 0.15, 1.55))
+    flank_excess = float(np.clip((flank_pct - 25.0) / 11.0, 0.15, 1.55))
     m3 = float(np.clip(flank_excess * (0.75 + 0.25 * (eff_xt / 3.2)), 0.15, 1.55))
 
     # M4: Железный монолит / Антихрупкость (компактный блок + низкая/средняя линия + надёжная оборона)
@@ -568,8 +568,8 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
         human_notes.append("свежая кровь усилила игровой ритм")
 
     # Безусловный нелинейный штраф за тактический разрыв линий (если защита и атака растянуты > 41 м)
-    if spread_late > 41.0:
-        spread_pen = float(np.exp(-0.022 * (spread_late - 41.0)))
+    if spread_late > 63.5:
+        spread_pen = float(np.exp(-0.035 * (spread_late - 63.5)))
         eta_human *= spread_pen
         human_notes.append(f"растянутые линии ({spread_late:.1f}м) ослабили командную связность")
 
