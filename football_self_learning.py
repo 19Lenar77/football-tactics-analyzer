@@ -656,8 +656,9 @@ def summarize_accuracy(hist_df):
     acc = hits / active * 100.0
     return w, f"Точность: {hits} из {active} ({acc:.1f}%) | Веса: xT={w['w_xt']}, Зоны={w['w_eff']} | Игр: {len(played)}"
 
-    def analyze_team_steps(items_list, w):
+def analyze_team_steps(items_list, w):
     """Симметричный анализ серии (3..5 игр снизу вверх): составы + баланс атаки/обороны + нелинейный шум."""
+
     seq = sorted(items_list, key=lambda x: x["dt"])[-5:]
     n = len(seq)
 
