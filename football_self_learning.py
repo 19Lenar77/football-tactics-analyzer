@@ -176,46 +176,437 @@ def _compute_xt_and_sterility(df_match, raw_info):
         az = raw_info.get("att_zone_pct", 20.0)
         bx = raw_info.get("box_pct", 5.0)
         xt_score = round(1.2 + az * 0.055 + bx * 0.16, 2)
+    poss = raw_info.get("poss", 50.0)
+    box = max(raw_info.get("box_pct", 3.0), 0.8)
+    sterility_idx = round(poss / box, 1)
+    return xt_score, sterility_idx, gf, ga
 
-    try:
-        q = urllib.parse.quote(city)
-        geo_base = "https://geocoding-api." + "https://open-meteo.com"
-        geo_url = f"{geo_base}?name={q}&count=1&language=en&format=json"
-        with urllib.request.urlopen(geo_url, timeout=4) as resp:
-            g_data = json.loads(resp.read().decode("utf-8"))
-        results = g_data.get("results") or []
-        if not results:
-            _WEATHER_CACHE[cache_k] = (1.0, "")
-            return 1.0, ""
-        lat, lon = results[0]["latitude"], results[0]["longitude"]
 
-        iso_day = ""
-        m_dt = re.match(r"^(\d{2})\.(\d{2})\.(\d{4})$", target_date_str.strip())
-        if m_dt:
-            iso_day = f"{m_dt.group(3)}-{m_dt.group(2)}-{m_dt.group(1)}"
+FEATURE_NAMES = {
+    "M1": "Кинжальный вертикальный удар",
+    "M2": "Позиционное удушение",
+    "M3": "Асимметричный фланговый перегруз",
+    "M4": "Железный монолит",
+    "M5": "Гравитация лидера",
+}
 
-        fc_base = "https://api." + "https://open-meteo.com"
-    try:
-        q = urllib.parse.quote(city)
-        geo_base = "https://open-meteo.com"
-        geo_url = f"{geo_base}?name={q}&count=1&language=en&format=json"
-        with urllib.request.urlopen(geo_url, timeout=4) as resp:
-            g_data = json.loads(resp.read().decode("utf-8"))
-        results = g_data.get("results") or []
-        if not results:
-            _WEATHER_CACHE[cache_k] = (1.0, "")
-            return 1.0, ""
-        lat, lon = results[0]["latitude"], results[0]["longitude"]
 
-        iso_day = ""
-        m_dt = re.match(r"^(\d{2})\.(\d{2})\.(\d{4})$", target_date_str.strip())
-        if m_dt:
-            iso_day = f"{m_dt.group(3)}-{m_dt.group(2)}-{m_dt.group(1)}"
+def _pretty_player_label(p_key):
+    """Преобразует ключ 'saka_b_7_rw' в читаемую подпись 'Saka B. (#7)'."""
+    s = str(p_key or "").strip()
+    if not s or s.startswith("id_"):
+        return ""
+    parts = s.split("_")
+    surname = parts[0].capitalize()
+    init_p = f" {parts[1].upper()}." if len(parts) >= 2 and len(parts[1]) == 1 else ""
+    num_p = ""
+    for tok in parts[1:]:
+        if tok.isdigit():
+            num_p = f" (#{tok})"
+            break
+    return f"{surname}{init_p}{num_p}".strip()
 
-        fc_base = "https://open-meteo.com"
+
+def _extract_step_player_stats(df_match):
+    """Извлекает профиль каждого игрока стартового состава: координаты, касания, угроза xT, фланги."""
+    if df_match is None or len(df_match) == 0 or "player_key" not in df_match.columns:
+        return {}
+    p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
+    if "event" in p_df.columns:
+        p_df = p_df[p_df["event"].astype(str) != "shot"]
+    p_df = p_df.copy()
+    p_df["pk"] = p_df["player_key"].fillna("").astype(str).str.strip().str.lower()
+    p_df = p_df[~p_df["pk"].isin(["", "0", "0.0", "nan", "none", "player"])]
+    if len(p_df) == 0:
+        return {}
+
+    p_df["fx"] = pd.to_numeric(p_df["field_x"], errors="coerce").fillna(52.5)
+    p_df["fy"] = pd.to_numeric(p_df["field_y"], errors="coerce").fillna(34.0)
+
+    total_pts = float(len(p_df))
+    stats = {}
+    for pk, grp in p_df.groupby("pk", sort=False):
+        xs = grp["fx"].values
+        ys = grp["fy"].values
+        pos = str(grp["position"].iloc[0]).strip().upper() if "position" in grp.columns else "CM"
+        xt_arr = np.full(len(xs), 0.012, dtype=float)
+        xt_arr[(xs >= 60.0) & (75.0 > xs)] = 0.025
+        xt_arr[(xs >= 75.0) & (88.5 > xs)] = 0.055
+        xt_arr[(xs >= 88.5) & ((20.0 > ys) | (ys > 48.0))] = 0.075
+        xt_arr[(xs >= 88.5) & (ys >= 20.0) & (48.0 >= ys)] = 0.180
+        xt_arr[(xs >= 98.0) & (ys >= 25.0) & (43.0 >= ys)] = 0.280
+
+        att_cnt = int(np.sum(xs >= 70.0))
+        box_cnt = int(np.sum((xs >= 88.5) & (ys >= 13.84) & (48.0 >= ys)))
+        flank_cnt = int(np.sum((xs >= 65.0) & ((13.84 > ys) | (ys > 54.16))))
+        stats[pk] = {
+            "pos": pos,
+            "mean_x": float(np.mean(xs)),
+            "mean_y": float(np.mean(ys)),
+            "touches": int(len(grp)),
+            "touch_share": float(len(grp)) / max(total_pts, 1.0),
+            "xt_sum": float(np.sum(xt_arr)),
+            "att_cnt": att_cnt,
+            "box_cnt": box_cnt,
+            "flank_cnt": flank_cnt,
+        }
+    return stats
+
+
+def _compute_zone_grid_6x4(df_match):
+    """Нормированная матрица присутствия 6x4 на поле 105x68 м."""
+    if df_match is None or len(df_match) == 0 or "field_x" not in df_match.columns or "field_y" not in df_match.columns:
+        return np.full((6, 4), 1.0 / 24.0)
+    p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
+    xs = pd.to_numeric(p_df["field_x"], errors="coerce").dropna().values
+    ys = pd.to_numeric(p_df["field_y"], errors="coerce").dropna().values
+    if len(xs) == 0:
+        return np.full((6, 4), 1.0 / 24.0)
+    hist, _, _ = np.histogram2d(xs, ys, bins=[6, 4], range=[[0, 105], [0, 68]])
+    s = float(np.sum(hist))
+    return (hist / s) if s > 0 else np.full((6, 4), 1.0 / 24.0)
+
+
+def _build_squad_interaction_graph(seq_steps):
+    """Строит направленный граф 11 игроков (Защита -> Центр -> Атака) и находит 'мостового' игрока."""
+    agg = {}
+    match_appearances = {}
+    n_games = max(len(seq_steps), 1)
+    for idx_m, st in enumerate(seq_steps):
+        p_stats = st.get("player_stats", {})
+        for pk, info in p_stats.items():
+            match_appearances.setdefault(pk, set()).add(idx_m)
+            if pk not in agg:
+                agg[pk] = {
+                    "pos": info["pos"],
+                    "xs": [],
+                    "ys": [],
+                    "xt_sum": 0.0,
+                    "att_cnt": 0,
+                    "box_cnt": 0,
+                    "flank_cnt": 0,
+                    "touches": 0,
+                }
+            agg[pk]["xs"].append(info["mean_x"])
+            agg[pk]["ys"].append(info["mean_y"])
+            agg[pk]["xt_sum"] += info["xt_sum"]
+            agg[pk]["att_cnt"] += info["att_cnt"]
+            agg[pk]["box_cnt"] += info["box_cnt"]
+            agg[pk]["flank_cnt"] += info["flank_cnt"]
+            agg[pk]["touches"] += info["touches"]
+
+    if len(agg) < 5:
+        return {
+            "has_graph": False,
+            "bridge_key": "",
+            "bridge_label": "",
+            "bridge_alive": True,
+            "graph_integrity": 1.0,
+            "nodes": {},
+            "new_blood_cnt": 0,
+        }
+
+    ranked_pks = sorted(
+        agg.keys(),
+        key=lambda k: (len(match_appearances[k]), agg[k]["touches"]),
+        reverse=True,
+    )[:14]
+
+    nodes = {}
+    for pk in ranked_pks:
+        d = agg[pk]
+        nodes[pk] = {
+            "pos": d["pos"],
+            "x": float(np.mean(d["xs"])),
+            "y": float(np.mean(d["ys"])),
+            "xt_sum": d["xt_sum"],
+            "att_cnt": d["att_cnt"],
+            "box_cnt": d["box_cnt"],
+            "flank_cnt": d["flank_cnt"],
+            "touches": d["touches"],
+            "apps": len(match_appearances[pk]),
+        }
+
+    l0 = [k for k, v in nodes.items() if 42.0 > v["x"] and v["pos"] != "GK"]
+    l1 = [k for k, v in nodes.items() if 42.0 <= v["x"] < 68.0]
+    l2 = [k for k, v in nodes.items() if v["x"] >= 68.0]
+
+    if not l0 or not l1 or not l2:
+        by_x = sorted([k for k, v in nodes.items() if v["pos"] != "GK"], key=lambda k: nodes[k]["x"])
+        third = max(len(by_x) // 3, 1)
+        l0 = by_x[:third]
+        l1 = by_x[third:2 * third]
+        l2 = by_x[2 * third:]
+
+    def edge_weight(u, v):
+        dx = nodes[v]["x"] - nodes[u]["x"]
+        if 2.0 > dx:
+            return 0.0
+        dy = abs(nodes[v]["y"] - nodes[u]["y"])
+        co_games = len(match_appearances[u] & match_appearances[v]) / float(n_games)
+        spatial_aff = float(np.exp(-0.045 * dy) * np.exp(-0.015 * max(0.0, dx - 28.0)))
+        act_u = np.log1p(nodes[u]["touches"] / float(n_games))
+        act_v = np.log1p(nodes[v]["xt_sum"] * 10.0 + nodes[v]["att_cnt"])
+        return spatial_aff * (0.4 + 0.6 * co_games) * act_u * act_v
+
+    path_flow = {k: 0.0 for k in nodes}
+    total_flow = 0.0
+    for u in l0:
+        for m_node in l1:
+            w_um = edge_weight(u, m_node)
+            if 0.0 >= w_um:
+                continue
+            for v in l2:
+                w_mv = edge_weight(m_node, v)
+                if 0.0 >= w_mv:
+                    continue
+                fl = w_um * w_mv
+                path_flow[m_node] += fl
+                total_flow += fl
+
+    bridge_key = ""
+    if total_flow > 0.0 and l1:
+        bridge_key = max(l1, key=lambda k: path_flow[k])
+    elif l1:
+        bridge_key = max(l1, key=lambda k: nodes[k]["touches"])
+
+    last_pstats = seq_steps[-1].get("player_stats", {})
+    last_squad = set(last_pstats.keys())
+    bridge_alive = True
+    if bridge_key and len(last_squad) >= 7:
+        if bridge_key not in last_squad:
+            bridge_alive = False
+        else:
+            bx0, by0 = nodes[bridge_key]["x"], nodes[bridge_key]["y"]
+            bx1, by1 = last_pstats[bridge_key]["mean_x"], last_pstats[bridge_key]["mean_y"]
+            if np.hypot(bx1 - bx0, by1 - by0) > 18.5:
+                bridge_alive = False
+
+    alive_flow = 0.0
+    if total_flow > 0.0 and len(last_squad) >= 7:
+        for u in l0:
+            if u not in last_squad:
+                continue
+            for m_node in l1:
+                if m_node not in last_squad:
+                    continue
+                w_um = edge_weight(u, m_node)
+                for v in l2:
+                    if v not in last_squad:
+                        continue
+                    alive_flow += w_um * edge_weight(m_node, v)
+        graph_integrity = float(np.clip(alive_flow / total_flow, 0.35, 1.0))
+    else:
+        graph_integrity = 1.0 if bridge_alive else 0.62
+
+    early_pks = set()
+    for st in seq_steps[:-2]:
+        early_pks.update(st.get("player_stats", {}).keys())
+    late_pks = set()
+    for st in seq_steps[-2:]:
+        late_pks.update(st.get("player_stats", {}).keys())
+    new_blood_cnt = len(late_pks - early_pks) if early_pks else 0
+
+    return {
+        "has_graph": True,
+        "bridge_key": bridge_key,
+        "bridge_label": _pretty_player_label(bridge_key),
+        "bridge_alive": bridge_alive,
+        "graph_integrity": round(graph_integrity, 3),
+        "nodes": nodes,
+        "new_blood_cnt": new_blood_cnt,
+    }
+
+
+def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, p_stats):
+    """Вычисляет 5 ортогональных тактических фишек (M1..M5) на одном матче."""
+    poss = float(raw_info.get("poss", 50.0))
+    pps = float(raw_info.get("passes_per_shot", 40.0))
+    line = float(raw_info.get("avg_x", 52.5))
+    box = float(raw_info.get("box_pct", 5.0))
+    flank_pct = float(raw_info.get("flank_att_pct", 20.0))
+
+    # M1: Кинжальный вертикальный удар
+    vert_eff = float(np.clip((48.0 - pps) / 22.0, 0.0, 1.8))
+    counter_boost = 1.35 if 49.0 > poss else (1.0 if 56.0 > poss else 0.72)
+    m1 = (eff_xt / 2.8) * (0.65 + 0.55 * vert_eff) * counter_boost
+
+    # M2: Позиционное удушение
+    ctrl_f = float(np.clip((poss - 46.0) / 16.0, 0.0, 1.6))
+    line_f = float(np.clip((line - 49.0) / 8.0, 0.0, 1.5))
+    struct_f = float(np.clip((0.88 - h_val) / 0.16, 0.35, 1.35))
+    box_f = float(np.clip(box / 5.5, 0.25, 1.6))
+    m2 = ctrl_f * (0.55 + 0.45 * line_f) * struct_f * (0.6 + 0.4 * box_f)
+
+    # M3: Асимметричный фланговый перегруз
+    asym_y = 0.0
+    dominant_flank = "center"
+    if df_match is not None and len(df_match) > 0 and "field_x" in df_match.columns and "field_y" in df_match.columns:
+        p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
+        xs = pd.to_numeric(p_df["field_x"], errors="coerce").fillna(52.5).values
+        ys = pd.to_numeric(p_df["field_y"], errors="coerce").fillna(34.0).values
+        att_m = xs >= 65.0
+        if int(np.sum(att_m)) >= 5:
+            y_att = ys[att_m]
+            mean_ya = float(np.mean(y_att))
+            asym_y = abs(mean_ya - 34.0)
+            left_sh = float(np.mean(18.0 > y_att))
+            right_sh = float(np.mean(y_att > 50.0))
+            if left_sh > right_sh + 0.05:
+                dominant_flank = "left"
+            elif right_sh > left_sh + 0.05:
+                dominant_flank = "right"
+    m3 = float(np.clip(flank_pct / 24.0, 0.2, 1.7)) * (0.65 + min(asym_y / 7.5, 0.95))
+
+    # M4: Железный монолит / Антихрупкость
+    compact_f = float(np.clip((38.0 - spread_val) / 10.0, 0.0, 1.6))
+    low_f = float(np.clip((53.5 - line) / 7.5, 0.25, 1.5))
+    clean_f = 1.35 if (ga == 0) else (1.05 if ga == 1 else (0.55 if ga >= 2 else 0.95))
+    m4 = (0.55 + 0.65 * compact_f) * low_f * clean_f
+
+    # M5: Гравитация лидера / Индивидуальный взрыв
+    if p_stats and len(p_stats) >= 5:
+        xts = np.array([v["xt_sum"] for v in p_stats.values()], dtype=float)
+        tot_xt_p = float(np.sum(xts))
+        if tot_xt_p > 0:
+            shares = np.sort(xts / tot_xt_p)[::-1]
+            top2_share = float(np.sum(shares[:2]))
+            hhi = float(np.sum(shares ** 2))
+            m5 = float(np.clip((top2_share - 0.22) / 0.24, 0.0, 1.6)) * (0.7 + 2.5 * hhi) * (eff_xt / 2.7)
+        else:
+            m5 = 0.6
+    else:
+        m5 = 0.65
+
+    return {
+        "M1": round(float(m1), 4),
+        "M2": round(float(m2), 4),
+        "M3": round(float(m3), 4),
+        "M4": round(float(m4), 4),
+        "M5": round(float(m5), 4),
+        "dominant_flank": dominant_flank,
+    }
+
+
+def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spread_late, eff_xt_w):
+    """Определяет главную фишку команды r*, её наклон регрессии gamma и множитель состава eta_human."""
+    n = len(step_records)
+    keys = ["M1", "M2", "M3", "M4", "M5"]
+
+    w_feats = {}
+    for k in keys:
+        acc = 0.0
+        for wk, st in zip(w_steps, step_records):
+            val = st["levers"][k]
+            res_mult = 1.0
+            if st["gf"] >= 0 and st["ga"] >= 0:
+                if st["gf"] > st["ga"]:
+                    res_mult = 1.18
+                elif st["gf"] == st["ga"]:
+                    res_mult = 1.02
+                else:
+                    res_mult = 0.84
+            acc += wk * val * res_mult
+        w_feats[k] = round(float(acc), 4)
+
+    r_star = max(keys, key=lambda k: w_feats[k])
+    series_r = np.array([st["levers"][r_star] for st in step_records], dtype=float)
+    if n >= 2:
+        t_idx = np.arange(n, dtype=float)
+        t_mean = float(np.mean(t_idx))
+        denom = float(np.sum((t_idx - t_mean) ** 2))
+        slope = float(np.sum((t_idx - t_mean) * (series_r - np.mean(series_r))) / denom) if denom > 0 else 0.0
+        gamma = float(np.clip(slope / max(float(np.mean(series_r)), 0.35), -0.65, 0.65))
+    else:
+        gamma = 0.0
+
+    carrier_keys = []
+    nodes = graph_info.get("nodes", {})
+    if nodes:
+        if r_star == "M1":
+            ranked = sorted(nodes.keys(), key=lambda pk: nodes[pk]["att_cnt"] + nodes[pk]["box_cnt"] * 2, reverse=True)
+        elif r_star == "M2":
+            ranked = sorted(nodes.keys(), key=lambda pk: nodes[pk]["touches"] if 42.0 <= nodes[pk]["x"] <= 72.0 else 0, reverse=True)
+        elif r_star == "M3":
+            ranked = sorted(nodes.keys(), key=lambda pk: nodes[pk]["flank_cnt"], reverse=True)
+        elif r_star == "M4":
+            ranked = sorted(nodes.keys(), key=lambda pk: nodes[pk]["touches"] if 45.0 > nodes[pk]["x"] and nodes[pk]["pos"] != "GK" else 0, reverse=True)
+        else:
+            ranked = sorted(nodes.keys(), key=lambda pk: nodes[pk]["xt_sum"], reverse=True)
+        carrier_keys = [pk for pk in ranked[:2] if pk]
+
+    last_squad = set(step_records[-1].get("player_stats", {}).keys())
+    carriers_alive = True
+    missing_carrier_label = ""
+    if carrier_keys and len(last_squad) >= 7:
+        missing = [pk for pk in carrier_keys if pk not in last_squad]
+        if missing:
+            carriers_alive = False
+            missing_carrier_label = _pretty_player_label(missing[0])
+
+    eta_human = 1.0
+    human_notes = []
+
+    if graph_info.get("has_graph"):
+        if not graph_info.get("bridge_alive", True):
+            eta_human *= 0.72
+            b_lbl = graph_info.get("bridge_label") or "связующий игрок"
+            human_notes.append(f"выпал ключевой связующий игрок {b_lbl}")
+        elif 0.82 > graph_info.get("graph_integrity", 1.0):
+            eta_human *= float(np.clip(graph_info["graph_integrity"], 0.74, 0.95))
+            human_notes.append("частично нарушена сыгранность связок в 5-м туре")
+
+    if not carriers_alive:
+        eta_human *= 0.80
+        if missing_carrier_label and missing_carrier_label not in " ".join(human_notes):
+            human_notes.append(f"не вышел носитель главной фишки {missing_carrier_label}")
+
+    if graph_info.get("new_blood_cnt", 0) >= 2 and gamma > 0.12 and graph_info.get("bridge_alive", True):
+        eta_human *= 1.12
+        human_notes.append("свежая кровь усилила игровой ритм")
+
+    early_xt = float(np.mean([st["eff_xt"] for st in step_records[:-2]])) if n >= 3 else eff_xt_w
+    late_xt = float(np.mean([st["eff_xt"] for st in step_records[-2:]]))
+    if spread_late > 46.5 and early_xt * 0.90 > late_xt:
+        eta_human *= 0.86
+        human_notes.append("разрыв между обороной и атакой снизил командную связность")
+
+    eta_human = round(float(np.clip(eta_human, 0.58, 1.22)), 3)
+    f_final = round(float(w_feats[r_star] * eta_human * (1.0 + 0.45 * gamma)), 4)
+
+    flanks = [st["levers"]["dominant_flank"] for st in step_records[-3:]]
+    dom_flank = max(set(flanks), key=flanks.count) if flanks else "center"
+
+    if not human_notes:
+        b_lbl = graph_info.get("bridge_label", "")
+        if b_lbl:
+            human_notes.append(f"связующий {b_lbl} и костяк в строю")
+        else:
+            human_notes.append("основной состав сохранён")
+
+    return {
+        "r_star": r_star,
+        "feature_name": FEATURE_NAMES[r_star],
+        "w_feats": w_feats,
+        "gamma": round(gamma, 3),
+        "eta_human": eta_human,
+        "f_final": f_final,
+        "bridge_label": graph_info.get("bridge_label", ""),
+        "bridge_alive": graph_info.get("bridge_alive", True),
+        "carriers_alive": carriers_alive,
+        "human_note": "; ".join(human_notes),
+        "dom_flank": dom_flank,
+    }
+
+
+def summarize_accuracy(hist_df):
+
+
+
 
     """Честный подсчёт точности прогнозов по завершённым матчам базы."""
-    w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 54.5, "bus_line": 51.5}
+       
+        w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 54.5, "bus_line": 51.5}
     if hist_df is None or hist_df.empty or "Факт счёт" not in hist_df.columns:
         return w, "Готов к анализу (Составы + Баланс xT/обороны + Погода) | 0 завершённых матчей"
 
@@ -257,7 +648,10 @@ def analyze_team_steps(items_list, w):
         h_val = _compute_shannon_entropy(df_m)
         spread_val = _compute_line_spread(df_m)
         sq_set = _extract_squad_set(df_m)
+        p_stats = _extract_step_player_stats(df_m)
+        z_grid = _compute_zone_grid_6x4(df_m)
         squads.append(sq_set)
+
 
         # Если в CSV из Colab записана архивная погода шага — компенсируем просадку xT от ливня/ветра
         step_w_mult = 1.0
@@ -301,6 +695,7 @@ def analyze_team_steps(items_list, w):
             max(0.0, pps - 36.0) * 0.20 -
             max(0.0, ster_val - 16.0) * 0.22
         )
+        step_levers = _compute_step_levers(df_m, raw, eff_xt, h_val, spread_val, gf, ga, p_stats)
         step_records.append({
             "dt": m["dt"],
             "date": m["date"],
@@ -318,7 +713,11 @@ def analyze_team_steps(items_list, w):
             "passed_cnt": passed,
             "is_chirva": is_ok,
             "score": round(float(step_score), 2),
+            "player_stats": p_stats,
+            "zone_grid": z_grid,
+            "levers": step_levers,
         })
+
 
     w_steps = np.linspace(0.65, 1.35, n)
     w_steps = w_steps / np.sum(w_steps)
@@ -458,6 +857,12 @@ def analyze_team_steps(items_list, w):
     )
 
 
+    graph_info = _build_squad_interaction_graph(step_records)
+    feature_pack = _select_main_feature_and_human_factor(
+        step_records, w_steps, graph_info, spread_late, eff_xt_w
+    )
+    avg_grid = sum(wk * s["zone_grid"] for wk, s in zip(w_steps, step_records))
+
     return {
         "team": seq[0]["team"],
         "n": n,
@@ -479,59 +884,158 @@ def analyze_team_steps(items_list, w):
         "is_panic": is_panic,
         "is_split": is_split,
         "high_line_vuln": high_line_vuln,
+        "feature_pack": feature_pack,
+        "avg_grid": avg_grid,
     }
-def _build_human_summary(fav, und, pf, pu, mode, weather_note=""):
-    """Генерирует прогноз строго из реальных числовых разниц между соперниками (без шаблонных фраз)."""
-    plus_reasons = []
-    minus_reasons = []
 
-    if (pf["poss_w"] - pu["poss_w"]) >= 5.5 and (pf["passes_w"] - pu["passes_w"]) >= 75:
-        plus_reasons.append(f"контролирует мяч и темп ({pf['poss_w']:.0f}% владения против {pu['poss_w']:.0f}%)")
+def _gamma_status_text(gamma):
+    if gamma > 0.15:
+        return "усиливается к 5-му туру"
+    if -0.15 > gamma:
+        return "угасает к 5-му туру"
+    return "стабилен на отрезке 5 игр"
+
+def _compute_mirror_flank_breach(prof_atk, prof_def):
+    """Зеркальное наложение карт 6x4: пробивает ли ударный фланг атакующей команды слабую бровку обороны."""
+    grid_a = prof_atk.get("avg_grid")
+    grid_d = prof_def.get("avg_grid")
+    if grid_a is None or grid_d is None:
+        return 0.0, ""
+    grid_d_mir = grid_d[::-1, ::-1]
+    atk_left = float(np.sum(grid_a[4:, 0]))
+    atk_right = float(np.sum(grid_a[4:, 3]))
+    def_on_left = float(np.sum(grid_d_mir[4:, 0]))
+    def_on_right = float(np.sum(grid_d_mir[4:, 3]))
+
+    left_gap = max(0.0, atk_left - def_on_left)
+    right_gap = max(0.0, atk_right - def_on_right)
+    if left_gap >= right_gap and left_gap > 0.018:
+        return round(min(left_gap * 45.0, 2.8), 2), "левый фланг атаки против ослабленной правой бровки соперника"
+    if right_gap > left_gap and right_gap > 0.018:
+        return round(min(right_gap * 45.0, 2.8), 2), "правый фланг атаки против ослабленной левой бровки соперника"
+    return 0.0, ""
+
+def _compute_style_clash_bonus(prof_a, prof_b, w_mult):
+    """Нелинейное зацепление 'Фишка А x Фишка Б' (камень - ножницы - бумага) и зеркальный пробой зон."""
+    fa = prof_a["feature_pack"]
+    fb = prof_b["feature_pack"]
+    ra, rb = fa["r_star"], fb["r_star"]
+    ga, gb = fa["gamma"], fb["gamma"]
+
+    f_a = fa["f_final"]
+    f_b = fb["f_final"]
+
+    if 1.0 > w_mult:
+        pen_w = 1.0 - w_mult
+        if ra == "M2":
+            f_a *= (1.0 - 0.85 * pen_w)
+        if rb == "M2":
+            f_b *= (1.0 - 0.85 * pen_w)
+
+    clash_a = 0.0
+    clash_b = 0.0
+    clash_reasons_a = []
+    clash_reasons_b = []
+
+    if ra == "M1" and rb == "M2" and (-0.08 > gb or not fb["bridge_alive"] or prof_b["high_line_vuln"]):
+        clash_a += 2.6
+        clash_reasons_a.append("ловит на быстрых контратаках высокую линию соперника, у которого сбоит контроль мяча")
+    if rb == "M1" and ra == "M2" and (-0.08 > ga or not fa["bridge_alive"] or prof_a["high_line_vuln"]):
+        clash_b += 2.6
+        clash_reasons_b.append("ловит на быстрых контратаках высокую линию соперника, у которого сбоит контроль мяча")
+
+    if ra == "M2" and rb == "M4" and ga > 0.05 and fa["bridge_alive"] and (-0.05 > gb or not fb["bridge_alive"]):
+        clash_a += 2.1
+        clash_reasons_a.append("методично расшатывает низкий блок соперника, потерявшего компактность")
+    if rb == "M2" and ra == "M4" and gb > 0.05 and fb["bridge_alive"] and (-0.05 > ga or not fa["bridge_alive"]):
+        clash_b += 2.1
+        clash_reasons_b.append("методично расшатывает низкий блок соперника, потерявшего компактность")
+
+    if ra == "M4" and rb == "M5" and fa["bridge_alive"] and (not fb["bridge_alive"] or 0.0 > gb):
+        clash_a += 2.0
+        clash_reasons_a.append("гасит индивидуальные атаки соперника за счёт компактного оборонительного блока")
+    if rb == "M4" and ra == "M5" and fb["bridge_alive"] and (not fa["bridge_alive"] or 0.0 > ga):
+        clash_b += 2.0
+        clash_reasons_b.append("гасит индивидуальные атаки соперника за счёт компактного оборонительного блока")
+
+    breach_a, note_a = _compute_mirror_flank_breach(prof_a, prof_b)
+    breach_b, note_b = _compute_mirror_flank_breach(prof_b, prof_a)
+    if breach_a > 0.6 and (ra == "M3" or breach_a > breach_b + 0.4):
+        clash_a += breach_a * (1.25 if ra == "M3" else 0.75)
+        if note_a:
+            clash_reasons_a.append(f"продавливает {note_a}")
+    if breach_b > 0.6 and (rb == "M3" or breach_b > breach_a + 0.4):
+        clash_b += breach_b * (1.25 if rb == "M3" else 0.75)
+        if note_b:
+            clash_reasons_b.append(f"продавливает {note_b}")
+
+    same_style_clinch = (
+        (ra == rb and 0.22 >= abs(f_a - f_b) and 0.25 >= abs(ga - gb)) or
+        (ra == "M4" and rb == "M4" and fa["bridge_alive"] and fb["bridge_alive"])
+    )
+
+    feat_diff = (f_a - f_b) * 5.2 + (clash_a - clash_b)
+    return {
+        "feat_diff": round(float(feat_diff), 2),
+        "f_a": round(f_a, 3),
+        "f_b": round(f_b, 3),
+        "same_style_clinch": same_style_clinch,
+        "reasons_a": clash_reasons_a,
+        "reasons_b": clash_reasons_b,
+    }
+
+def _build_human_summary(fav, und, pf, pu, mode, clash_info, is_fav_a, weather_note=""):
+    """Формирует понятный прогноз простым языком: главная фишка, тренд, граф состава и столкновение стилей."""
+    fp_f = pf["feature_pack"]
+    fp_u = pu["feature_pack"]
+
+    f_desc = f"«{fp_f['feature_name']}» ({_gamma_status_text(fp_f['gamma'])}; {fp_f['human_note']})"
+    u_desc = f"«{fp_u['feature_name']}» ({_gamma_status_text(fp_u['gamma'])}; {fp_u['human_note']})"
+
+    fav_reasons = list(clash_info["reasons_a"] if is_fav_a else clash_info["reasons_b"])
     if (pf["xt_bal"] - pu["xt_bal"]) >= 0.30:
-        plus_reasons.append(f"создаёт более качественные моменты в штрафной (баланс угрозы {pf['xt_bal']} против {pu['xt_bal']})")
-    elif (pf["bx_w"] - pu["bx_w"]) >= 1.2:
-        plus_reasons.append(f"чаще нагружает штрафную соперника ({pf['bx_w']:.1f}% против {pu['bx_w']:.1f}%)")
-    if (pf["squad_coh"] - pu["squad_coh"]) >= 0.10:
-        plus_reasons.append(f"опирается на более сыгранный костяк состава ({pf['squad_coh']*100:.0f}% против {pu['squad_coh']*100:.0f}%)")
+        fav_reasons.append(f"создаёт более опасные моменты в штрафной (баланс угрозы {pf['xt_bal']} против {pu['xt_bal']})")
     if pf["is_spring"] and not pu["is_spring"]:
-        plus_reasons.append("создавала много моментов в прошлых турах и заряжена на прорыв реализации")
+        fav_reasons.append("накопила нереализованные моменты в прошлых играх и готова к прорыву")
 
+    und_weak = []
+    if not fp_u["bridge_alive"]:
+        und_weak.append(f"нарушена связность состава ({fp_u['human_note']})")
+    elif -0.15 > fp_u["gamma"]:
+        und_weak.append(f"её главный козырь «{fp_u['feature_name']}» угасает в последних турах")
     if pu["leak_w"] >= 1.45 and (pu["leak_w"] - pf["leak_w"]) >= 0.40:
-        minus_reasons.append(f"регулярно допускает провалы в обороне (в среднем {pu['leak_w']:.1f} пропущенных мяча за игру)")
-    if pu["is_panic"] and not pf["is_panic"]:
-        minus_reasons.append("в последних играх сбивалась на суетливый розыгрыш без структуры")
-    if pu["is_split"] and not pf["is_split"]:
-        minus_reasons.append("допускает разрыв расстояния между защитой и атакой")
+        und_weak.append(f"много пропускает в обороне (в среднем {pu['leak_w']:.1f} мяча за игру)")
     if pu["fatigued"] and not pf["fatigued"]:
-        minus_reasons.append(f"накопила усталость на коротком отдыхе ({pu['rest_days']} дн.)")
+        und_weak.append(f"накопила усталость на коротком отдыхе ({pu['rest_days']} дн.)")
 
-    w_tail = f" Фактор погоды: {weather_note}." if weather_note else ""
+    w_tail = f" Погода: {weather_note}." if weather_note else ""
 
     if mode == "draw":
         return (
-            f"Ожидается равное противостояние с высокой вероятностью НИЧЬЕЙ (Х): "
-            f"{fav} и {und} сопоставимы по балансу угрозы и надёжности обороны.{w_tail}"
+            f"Ожидается равная игра с высокой вероятностью НИЧЬЕЙ (Х). "
+            f"Козырь {fav}: {f_desc}. Козырь {und}: {u_desc}. "
+            f"Игровые рычаги команд взаимно гасят друг друга.{w_tail}"
         )
 
     if mode == "trap":
         return (
-            f"Фаворит — {fav} (ставка 1Х/Х2), аутсайдер — {und}. "
-            f"{und} слишком высоко поднимает линию обороны ({pu['ln_w']}м) при нестабильной защите ({pu['leak_w']:.1f} проп./матч), "
-            f"чем {fav} воспользуется в быстрых ответных атаках.{w_tail}"
+            f"Фаворит — {fav} (1Х/Х2), аутсайдер — {und}. "
+            f"Козырь {fav}: {f_desc}. Козырь {und}: {u_desc}. "
+            f"{und} высоко поднимает линию обороны ({pu['ln_w']}м) при уязвимой защите ({pu['leak_w']:.1f} проп./матч), "
+            f"чем {fav} воспользуется в быстрых выпадах.{w_tail}"
         )
 
-    parts = [f"Фаворит — {fav}, аутсайдер — {und}."]
-    if plus_reasons:
-        parts.append(f"За счёт чего {fav} сильнее: команда {' и '.join(plus_reasons[:2])}.")
-    else:
-        parts.append(f"За счёт чего {fav} сильнее: более устойчивый баланс между атакой и защитой (разница мячей/угрозы в пользу {fav}).")
-
-    if minus_reasons:
-        parts.append(f"Слабое место {und}: {minus_reasons[0]}.")
-
+    parts = [
+        f"Фаворит — {fav}, аутсайдер — {und}.",
+        f"Козырь {fav}: {f_desc}.",
+        f"Козырь {und}: {u_desc}.",
+    ]
+    if fav_reasons:
+        parts.append(f"Решающий фактор столкновения: {fav} {fav_reasons[0]}.")
+    if und_weak:
+        parts.append(f"Уязвимость {und}: {und_weak[0]}.")
     if weather_note:
-        parts.append(f"Фактор погоды: {weather_note}.")
-
+        parts.append(f"Погода: {weather_note}.")
     return " ".join(parts)
 
 def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", up_ctx=None):
@@ -575,7 +1079,6 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
         tot_h = "ТМ 2.5"
     else:
         tot_h = "Тотал 2–3"
-
     # Погода 6-го матча: сначала берём из manifest.json (если прилетело из Colab), иначе живой запрос Open-Meteo
     up_ctx = up_ctx or {}
     if up_ctx.get("weather_factor") is not None and str(up_ctx.get("city", "")).strip().lower() == city_name.strip().lower():
@@ -583,37 +1086,35 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
         weather_note = str(up_ctx.get("weather_note", ""))
     else:
         w_mult, weather_note = _fetch_open_meteo_factor(city_name, match_date)
-    raw_net = prof_a["power"] - prof_b["power"]
-    home_6 = str(up_ctx.get("home_team", "")).strip().lower()
-    if home_6:
-        ta_l, tb_l = ta.strip().lower(), tb.strip().lower()
-        if (home_6 in ta_l or ta_l in home_6) and not (home_6 in tb_l or tb_l in home_6):
-            raw_net += 3.2
-        elif (home_6 in tb_l or tb_l in home_6) and not (home_6 in ta_l or ta_l in home_6):
-            raw_net -= 3.2
 
+    # Нелинейное столкновение фишек и зеркальных зон (без ручного костыля ±3.2 за стадион)
+    clash_info = _compute_style_clash_bonus(prof_a, prof_b, w_mult)
+    base_diff = prof_a["power"] - prof_b["power"]
     if 1.0 > w_mult:
         ctrl_diff = prof_a["ctrl_index"] - prof_b["ctrl_index"]
-        raw_net = raw_net - ctrl_diff * (1.0 - w_mult)
-    net = round(float(raw_net), 2)
+        base_diff = base_diff - ctrl_diff * (1.0 - w_mult)
+
+    net = round(float(0.65 * clash_info["feat_diff"] + 0.35 * base_diff), 2)
 
     if prof_a["high_line_vuln"] and not prof_b["high_line_vuln"] and not prof_b["is_panic"] and w["bus_line"] >= ln_b:
         sig = f"Фаворит: {tb} (Х2) — контратака против высокой линии | {tot_h}"
-        cmt = _build_human_summary(tb, ta, prof_b, prof_a, "trap", weather_note)
+        cmt = _build_human_summary(tb, ta, prof_b, prof_a, "trap", clash_info, False, weather_note)
     elif prof_b["high_line_vuln"] and not prof_a["high_line_vuln"] and not prof_a["is_panic"] and w["bus_line"] >= ln_a:
         sig = f"Фаворит: {ta} (1Х) — контратака против высокой линии | {tot_h}"
-        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "trap", weather_note)
-    elif 2.3 >= abs(net) and 0.40 >= abs(xt_a - xt_b) and not (prof_a["is_spring"] ^ prof_b["is_spring"]):
+        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "trap", clash_info, True, weather_note)
+    elif (clash_info["same_style_clinch"] and 1.8 >= abs(net)) or (
+        1.65 >= abs(net) and 0.35 >= abs(xt_a - xt_b) and not (prof_a["is_spring"] ^ prof_b["is_spring"])
+    ):
         sig = f"НИЧЬЯ (Х) — равное противостояние | {tot_h}"
-        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "draw", weather_note)
+        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "draw", clash_info, True, weather_note)
     elif net > 0:
-        caution = "1Х" if (prof_a["fatigued"] or 1.0 > w_mult or -8.0 > tr_a) else "П1 / 1Х"
+        caution = "1Х" if (prof_a["fatigued"] or 1.0 > w_mult or -8.0 > tr_a or not prof_a["feature_pack"]["bridge_alive"]) else "П1 / 1Х"
         sig = f"Фаворит: {ta} ({caution}) | {tot_h}"
-        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "fav", weather_note)
+        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "fav", clash_info, True, weather_note)
     else:
-        caution = "Х2" if (prof_b["fatigued"] or 1.0 > w_mult or -8.0 > tr_b) else "П2 / Х2"
+        caution = "Х2" if (prof_b["fatigued"] or 1.0 > w_mult or -8.0 > tr_b or not prof_b["feature_pack"]["bridge_alive"]) else "П2 / Х2"
         sig = f"Фаворит: {tb} ({caution}) | {tot_h}"
-        cmt = _build_human_summary(tb, ta, prof_b, prof_a, "fav", weather_note)
+        cmt = _build_human_summary(tb, ta, prof_b, prof_a, "fav", clash_info, False, weather_note)
 
     return {
         "diff": net,
