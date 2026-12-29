@@ -31,7 +31,7 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
 
     try:
         q = urllib.parse.quote(city)
-        geo_base = "https://geocoding-api." + "https://open-meteo.com"
+        geo_base = "https://open-meteo.com"
         geo_url = f"{geo_base}?name={q}&count=1&language=en&format=json"
         with urllib.request.urlopen(geo_url, timeout=4) as resp:
             g_data = json.loads(resp.read().decode("utf-8"))
@@ -46,7 +46,8 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         if m_dt:
             iso_day = f"{m_dt.group(3)}-{m_dt.group(2)}-{m_dt.group(1)}"
 
-        fc_base = "https://api." + "https://open-meteo.com"
+        fc_base = "https://open-meteo.com"
+
         if iso_day:
             w_url = (
                 f"{fc_base}?latitude={lat}&longitude={lon}"
@@ -176,12 +177,43 @@ def _compute_xt_and_sterility(df_match, raw_info):
         bx = raw_info.get("box_pct", 5.0)
         xt_score = round(1.2 + az * 0.055 + bx * 0.16, 2)
 
-    poss = raw_info.get("poss", 50.0)
-    box = max(raw_info.get("box_pct", 3.0), 0.8)
-    sterility_idx = round(poss / box, 1)
-    return xt_score, sterility_idx, gf, ga
+    try:
+        q = urllib.parse.quote(city)
+        geo_base = "https://geocoding-api." + "https://open-meteo.com"
+        geo_url = f"{geo_base}?name={q}&count=1&language=en&format=json"
+        with urllib.request.urlopen(geo_url, timeout=4) as resp:
+            g_data = json.loads(resp.read().decode("utf-8"))
+        results = g_data.get("results") or []
+        if not results:
+            _WEATHER_CACHE[cache_k] = (1.0, "")
+            return 1.0, ""
+        lat, lon = results[0]["latitude"], results[0]["longitude"]
 
-def summarize_accuracy(hist_df):
+        iso_day = ""
+        m_dt = re.match(r"^(\d{2})\.(\d{2})\.(\d{4})$", target_date_str.strip())
+        if m_dt:
+            iso_day = f"{m_dt.group(3)}-{m_dt.group(2)}-{m_dt.group(1)}"
+
+        fc_base = "https://api." + "https://open-meteo.com"
+    try:
+        q = urllib.parse.quote(city)
+        geo_base = "https://open-meteo.com"
+        geo_url = f"{geo_base}?name={q}&count=1&language=en&format=json"
+        with urllib.request.urlopen(geo_url, timeout=4) as resp:
+            g_data = json.loads(resp.read().decode("utf-8"))
+        results = g_data.get("results") or []
+        if not results:
+            _WEATHER_CACHE[cache_k] = (1.0, "")
+            return 1.0, ""
+        lat, lon = results[0]["latitude"], results[0]["longitude"]
+
+        iso_day = ""
+        m_dt = re.match(r"^(\d{2})\.(\d{2})\.(\d{4})$", target_date_str.strip())
+        if m_dt:
+            iso_day = f"{m_dt.group(3)}-{m_dt.group(2)}-{m_dt.group(1)}"
+
+        fc_base = "https://open-meteo.com"
+
     """Честный подсчёт точности прогнозов по завершённым матчам базы."""
     w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 54.5, "bus_line": 51.5}
     if hist_df is None or hist_df.empty or "Факт счёт" not in hist_df.columns:
