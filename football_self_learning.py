@@ -1405,6 +1405,7 @@ def run_local_autonomous_matchup(matches_list, upcoming_match=None, city_name=""
         "Перевес А-Б": f"{res['diff']:+.2f}",
         "Рекомендация модели": res["sig"],
         "Комментарий (почему так)": res["comment"],
+        "up_ctx": up_ctx,
     }
     return ui_summary, hist_df, fetch_logs
 
