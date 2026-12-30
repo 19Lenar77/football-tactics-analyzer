@@ -386,6 +386,24 @@ class FootballTacticsApp:
             text="2. Загрузить результаты из Colab (ZIP)",
             command=self.import_colab_zip,
         ).pack(side=tk.LEFT, padx=6)
+        self.btn_calc_forecast = tk.Button(
+            toolbar,
+            text="▶ Рассчитать прогноз (1 клик)",
+            bg="#3ba55c",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            command=self.run_one_click_autonomous_forecast,
+        )
+        self.btn_calc_forecast.pack(side=tk.LEFT, padx=(12, 6))
+        tk.Button(
+            toolbar,
+            text="🗑 Очистить кэш",
+            bg="#4f545c",
+            fg="white",
+            font=("Arial", 8),
+            command=self.on_clear_local_cache,
+        ).pack(side=tk.LEFT, padx=4)
+
         tk.Button(
             toolbar,
             text="🔄 Сбросить всё",
@@ -1498,6 +1516,102 @@ class FootballTacticsApp:
         self.status_var.set(
             "Все карточки, результаты и таблица очищены."
         )
+    def _collect_ui_matches_payload(self):
+        if len(self.main_block.matches_data) not in (3, 4, 5):
+            return [], {}, "", ""
+        candidate_blocks = [b for b in self.cand_blocks if b.matches_data]
+        if not candidate_blocks:
+            return [], {}, "", ""
+
+        matches = []
+        for block in [self.main_block, *candidate_blocks]:
+            for match_index, match in enumerate(block.matches_data, 1):
+                matches.append({
+                    "slot_id": block.slot_id,
+                    "match_idx": match_index,
+                    "team": match["team"],
+                    "opponent": match["opponent"],
+                    "date": match["date"],
+                    "url": match["url"],
+                })
+
+        up_url = self.upcoming_url_var.get().strip()
+        up_info = {}
+        if up_url:
+            parsed_up = parse_flashscore_url(up_url)
+            m_mid = re.search(r"[?&]mid=([A-Za-z0-9]+)", up_url)
+            up_info = {
+                "url": up_url,
+                "mid": m_mid.group(1) if m_mid else "",
+                "home_team": parsed_up[0] if len(parsed_up) >= 1 else "",
+                "away_team": parsed_up[1] if len(parsed_up) >= 2 else "",
+            }
+        return matches, up_info, "", ""
+
+    def on_clear_local_cache(self):
+        from api_fetcher import clear_all_cache
+
+        if not messagebox.askyesno(
+            "Очистка кэша",
+            "Удалить все сохранённые матчи и кэш городов из папки match_cache?",
+        ):
+            return
+        removed = clear_all_cache()
+        self.status_var.set(f"Кэш очищен (удалено файлов: {removed})")
+        messagebox.showinfo("Готово", f"Локальный кэш очищен.\nУдалено файлов: {removed}")
+
+    def run_one_click_autonomous_forecast(self):
+        from football_self_learning import run_local_autonomous_matchup
+
+        matches_list, upcoming_match, city_name, match_date = self._collect_ui_matches_payload()
+        if not matches_list:
+            messagebox.showwarning(
+                "Нет ссылок",
+                "Сначала распознайте 3–5 ссылок для основной команды и хотя бы одного кандидата.",
+            )
+            return
+
+        self.btn_calc_forecast.config(state=tk.DISABLED)
+
+        def _set_status(msg):
+            self.after(0, lambda m=msg: self.status_var.set(m))
+
+        def _worker():
+            try:
+                _set_status("Проверка локального кэша и загрузка данных...")
+                row_dict, updated_df, _ = run_local_autonomous_matchup(
+                    matches_list,
+                    upcoming_match=upcoming_match,
+                    city_name=city_name,
+                    match_date=match_date,
+                    progress_cb=_set_status,
+                )
+
+                def _on_success():
+                    self.btn_calc_forecast.config(state=tk.NORMAL)
+                    self.status_var.set(f"Готово: {row_dict['Рекомендация модели']}")
+                    self.open_self_learning()
+                    messagebox.showinfo(
+                        "Прогноз готов",
+                        f"{row_dict['Команда А']} — {row_dict['Команда Б']}\n\n"
+                        f"Вердикт: {row_dict['Рекомендация модели']}\n"
+                        f"Перевес: {row_dict['Перевес А-Б']}\n\n"
+                        f"{row_dict['Комментарий (почему так)']}",
+                    )
+
+                self.after(0, _on_success)
+            except Exception as err:
+                err_txt = str(err)
+
+                def _on_error():
+                    self.btn_calc_forecast.config(state=tk.NORMAL)
+                    self.status_var.set("Ошибка расчёта")
+                    messagebox.showerror("Ошибка расчёта", err_txt)
+
+                self.after(0, _on_error)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
 
 
 
