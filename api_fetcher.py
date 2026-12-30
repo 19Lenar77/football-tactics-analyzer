@@ -343,7 +343,19 @@ def select_best_eleven(players_lin):
     return chosen[:11]
 
 
-def build_full_pitch_df(team, real_date, event_seed, poss=50.0, shots=10.0, passes=350.0, crosses=14.0, players_lin=None, gf=-1, ga=-1):
+def build_full_pitch_df(
+    team,
+    real_date,
+    event_seed,
+    poss=50.0,
+    shots=10.0,
+    passes=350.0,
+    crosses=14.0,
+    players_lin=None,
+    gf=-1,
+    ga=-1,
+    is_match_lineup=True,
+):
     rng = np.random.default_rng(int(event_seed))
     rows = []
     poss_shift = (poss - 50.0) * 0.55
@@ -354,7 +366,8 @@ def build_full_pitch_df(team, real_date, event_seed, poss=50.0, shots=10.0, pass
         "LW": (80.0, 34.0 - flank_wide * 0.85), "RW": (80.0, 34.0 + flank_wide * 0.85), "ST": (90.0, 34.0),
     }
 
-    eleven = select_best_eleven(players_lin)
+    lineup_flag = 1 if (players_lin and is_match_lineup) else 0
+    eleven = select_best_eleven(players_lin) if lineup_flag == 1 else []
     if eleven:
         for idx_p, p_item in enumerate(eleven):
             pi = p_item.get("player", {}) if isinstance(p_item.get("player"), dict) else {}
@@ -388,7 +401,7 @@ def build_full_pitch_df(team, real_date, event_seed, poss=50.0, shots=10.0, pass
                     i, i, "player", team, real_date, pi.get("id", idx_p), pos_short,
                     round(float(xs[i]), 2), round(float(ys[i]), 2), "stat_pos",
                     poss, passes, gf, ga, p_key,
-                    round(p_shots, 2), round(p_key_passes, 2), round(p_rating, 2),
+                    round(p_shots, 2), round(p_key_passes, 2), round(p_rating, 2), 1,
                 ])
     else:
         for idx_p, (pos_short, (bx, by)) in enumerate(base_map.items()):
@@ -400,22 +413,23 @@ def build_full_pitch_df(team, real_date, event_seed, poss=50.0, shots=10.0, pass
                 rows.append([
                     i, i, "player", team, real_date, idx_p, pos_short,
                     round(float(xs[i]), 2), round(float(ys[i]), 2), "stat_pos",
-                    poss, passes, gf, ga, "", 0.0, 0.0, 0.0,
+                    poss, passes, gf, ga, "", 0.0, 0.0, 0.0, 0,
                 ])
 
     for _ in range(int(max(shots, 1))):
         rows.append([
             0, 0, "player", team, real_date, 0, "ST",
             round(float(rng.normal(93.0, 5.0)), 2), round(float(rng.normal(34.0, 10.0)), 2), "shot",
-            poss, passes, gf, ga, "", 0.0, 0.0, 0.0,
+            poss, passes, gf, ga, "", 0.0, 0.0, 0.0, lineup_flag,
         ])
 
     cols = [
         "time_sec", "frame", "object_type", "team", "date", "track_id", "position",
         "field_x", "field_y", "event", "possession", "passes", "goals_for", "goals_against",
-        "player_key", "p_shots", "p_key_passes", "p_rating",
+        "player_key", "p_shots", "p_key_passes", "p_rating", "is_match_lineup",
     ]
     return pd.DataFrame(rows, columns=cols)
+
 def get_open_meteo_day(city_name, date_str="", is_forecast=True):
     """Возвращает (осадки_мм, порывы_ветра_кмч) по городу и дате ДД.ММ.ГГГГ (0 ключей)."""
     city = str(city_name or "").strip()
