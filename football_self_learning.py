@@ -1541,7 +1541,8 @@ def open_self_learning_dialog(app):
                     df_item = item.get("df")
                     sig_item = item.get("sig")
                     if sig_item is None and df_item is not None and len(df_item) > 0:
-                        sig_item = build_match_signature(df_item))
+                        sig_item = build_match_signature(df_item)
+
                     if sig_item is None:
                         continue
                     raw_s = str(item.get("date", "")).strip()
