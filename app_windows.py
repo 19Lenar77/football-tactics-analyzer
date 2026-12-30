@@ -1590,7 +1590,9 @@ class FootballTacticsApp:
                 def _on_success():
                     self.btn_calc_forecast.config(state=tk.NORMAL)
                     self.status_var.set(f"Готово: {row_dict['Рекомендация модели']}")
+                    self.upcoming_context = row_dict.get("up_ctx") or {}
                     self.open_self_learning()
+
                     messagebox.showinfo(
                         "Прогноз готов",
                         f"{row_dict['Команда А']} — {row_dict['Команда Б']}\n\n"
