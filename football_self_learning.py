@@ -1316,7 +1316,7 @@ def run_local_autonomous_matchup(matches_list, upcoming_match=None, city_name=""
         except Exception:
             dt_obj = pd.Timestamp.min
 
-        raw_sig = build_match_signature(df_m, str(m.get("team", "")).strip())
+        raw_sig = build_match_signature(df_m)
         rec = {
             "dt": dt_obj,
             "date": dt_s,
@@ -1541,7 +1541,7 @@ def open_self_learning_dialog(app):
                     df_item = item.get("df")
                     sig_item = item.get("sig")
                     if sig_item is None and df_item is not None and len(df_item) > 0:
-                        sig_item = build_match_signature(df_item, item.get("team", blk.team_name or sid))
+                        sig_item = build_match_signature(df_item))
                     if sig_item is None:
                         continue
                     raw_s = str(item.get("date", "")).strip()
