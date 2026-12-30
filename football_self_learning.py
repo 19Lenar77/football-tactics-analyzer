@@ -399,67 +399,6 @@ def _match_player_keys(key_a, key_b):
         return True
     return False
 
-
-def _extract_step_player_stats(df_match):
-    """Извлекает профиль каждого игрока матча: координаты, xT, удары, ключевые пасы, рейтинг."""
-    if df_match is None or len(df_match) == 0 or "player_key" not in df_match.columns:
-        return {}
-    p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
-    if "event" in p_df.columns:
-        p_df = p_df[p_df["event"].astype(str) != "shot"]
-    p_df = p_df.copy()
-    p_df["pk"] = p_df["player_key"].fillna("").astype(str).str.strip().str.lower()
-    p_df = p_df[~p_df["pk"].isin(["", "0", "0.0", "nan", "none", "player"])]
-    if len(p_df) == 0:
-        return {}
-
-    p_df["fx"] = pd.to_numeric(p_df["field_x"], errors="coerce").fillna(52.5)
-    p_df["fy"] = pd.to_numeric(p_df["field_y"], errors="coerce").fillna(34.0)
-    has_shots = "p_shots" in p_df.columns
-    has_kp = "p_key_passes" in p_df.columns
-    has_rat = "p_rating" in p_df.columns
-
-    total_pts = float(len(p_df))
-    stats = {}
-    for pk, grp in p_df.groupby("pk", sort=False):
-        xs = grp["fx"].values
-        ys = grp["fy"].values
-        pos = str(grp["position"].iloc[0]).strip().upper() if "position" in grp.columns else "CM"
-        xt_arr = np.full(len(xs), 0.012, dtype=float)
-        xt_arr[(xs >= 60.0) & (75.0 > xs)] = 0.025
-        xt_arr[(xs >= 75.0) & (88.5 > xs)] = 0.055
-        xt_arr[(xs >= 88.5) & ((20.0 > ys) | (ys > 48.0))] = 0.075
-        xt_arr[(xs >= 88.5) & (ys >= 20.0) & (48.0 >= ys)] = 0.180
-        xt_arr[(xs >= 98.0) & (ys >= 25.0) & (43.0 >= ys)] = 0.280
-
-        p_shots = float(pd.to_numeric(grp["p_shots"], errors="coerce").fillna(0.0).iloc[0]) if has_shots else 0.0
-        p_kp = float(pd.to_numeric(grp["p_key_passes"], errors="coerce").fillna(0.0).iloc[0]) if has_kp else 0.0
-        p_rat = float(pd.to_numeric(grp["p_rating"], errors="coerce").fillna(0.0).iloc[0]) if has_rat else 0.0
-
-        att_cnt = int(np.sum(xs >= 70.0))
-        box_cnt = int(np.sum((xs >= 88.5) & (ys >= 13.84) & (48.0 >= ys)))
-        flank_cnt = int(np.sum((xs >= 65.0) & ((13.84 > ys) | (ys > 54.16))))
-        xt_sum = float(np.sum(xt_arr))
-        sharpness = xt_sum + 0.22 * p_shots + 0.18 * p_kp
-
-        stats[pk] = {
-            "pos": pos,
-            "mean_x": float(np.mean(xs)),
-            "mean_y": float(np.mean(ys)),
-            "touches": int(len(grp)),
-            "touch_share": float(len(grp)) / max(total_pts, 1.0),
-            "xt_sum": xt_sum,
-            "sharpness": sharpness,
-            "p_shots": p_shots,
-            "p_key_passes": p_kp,
-            "p_rating": p_rat,
-            "att_cnt": att_cnt,
-            "box_cnt": box_cnt,
-            "flank_cnt": flank_cnt,
-        }
-    return stats
-
-
 def _compute_zone_grid_6x4(df_match):
     """Нормированная матрица присутствия 6x4 на поле 105x68 м."""
     if df_match is None or len(df_match) == 0 or "field_x" not in df_match.columns or "field_y" not in df_match.columns:
