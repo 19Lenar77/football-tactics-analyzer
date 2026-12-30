@@ -1574,7 +1574,7 @@ class FootballTacticsApp:
         self.btn_calc_forecast.config(state=tk.DISABLED)
 
         def _set_status(msg):
-            self.after(0, lambda m=msg: self.status_var.set(m))
+            self.root.after(0, lambda m=msg: self.status_var.set(m))
 
         def _worker():
             try:
@@ -1592,7 +1592,6 @@ class FootballTacticsApp:
                     self.status_var.set(f"Готово: {row_dict['Рекомендация модели']}")
                     self.upcoming_context = row_dict.get("up_ctx") or {}
                     self.open_self_learning()
-
                     messagebox.showinfo(
                         "Прогноз готов",
                         f"{row_dict['Команда А']} — {row_dict['Команда Б']}\n\n"
@@ -1601,7 +1600,7 @@ class FootballTacticsApp:
                         f"{row_dict['Комментарий (почему так)']}",
                     )
 
-                self.after(0, _on_success)
+                self.root.after(0, _on_success)
             except Exception as err:
                 err_txt = str(err)
 
@@ -1610,7 +1609,7 @@ class FootballTacticsApp:
                     self.status_var.set("Ошибка расчёта")
                     messagebox.showerror("Ошибка расчёта", err_txt)
 
-                self.after(0, _on_error)
+                self.root.after(0, _on_error)
 
         threading.Thread(target=_worker, daemon=True).start()
 
