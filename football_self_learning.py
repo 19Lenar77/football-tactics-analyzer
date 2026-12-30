@@ -80,14 +80,20 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         return 1.0, ""
 
 def _extract_squad_set(df_match):
-    """Извлекает множество канонических ключей игроков (фамилия+инициал+номер+позиция)."""
+    """Извлекает множество канонических ключей игроков конкретного матча (только если is_match_lineup == 1)."""
     if df_match is None or len(df_match) == 0:
         return set()
+    if "is_match_lineup" in df_match.columns:
+        try:
+            if int(float(df_match["is_match_lineup"].dropna().iloc[0])) == 0:
+                return set()
+        except Exception:
+            pass
+
     p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
     if "event" in p_df.columns:
         p_df = p_df[p_df["event"].astype(str) != "shot"]
 
-    # Приоритет 1: универсальный канонический ключ player_key (не зависит от API)
     if "player_key" in p_df.columns:
         unique_keys = []
         seen = set()
@@ -101,7 +107,6 @@ def _extract_squad_set(df_match):
         if len(unique_keys) >= 7:
             return set(unique_keys)
 
-    # Приоритет 2 (обратная совместимость со старым кэшем): реальные ID игроков > 100
     for col in ("track_id", "player_id", "id"):
         if col in p_df.columns:
             unique_ids = []
@@ -119,6 +124,147 @@ def _extract_squad_set(df_match):
             if len(unique_ids) >= 7:
                 return set(unique_ids)
     return set()
+
+
+def _extract_step_player_stats(df_match):
+    """Извлекает поматчевый профиль каждого игрока: координаты, xT, удары, ключевые пасы, рейтинг."""
+    if df_match is None or len(df_match) == 0 or "player_key" not in df_match.columns:
+        return {}
+    if "is_match_lineup" in df_match.columns:
+        try:
+            if int(float(df_match["is_match_lineup"].dropna().iloc[0])) == 0:
+                return {}
+        except Exception:
+            pass
+
+    p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
+    if "event" in p_df.columns:
+        p_df = p_df[p_df["event"].astype(str) != "shot"]
+    p_df = p_df.copy()
+    p_df["pk"] = p_df["player_key"].fillna("").astype(str).str.strip().str.lower()
+    p_df = p_df[~p_df["pk"].isin(["", "0", "0.0", "nan", "none", "player"])]
+    if len(p_df) == 0:
+        return {}
+
+    p_df["fx"] = pd.to_numeric(p_df["field_x"], errors="coerce").fillna(52.5)
+    p_df["fy"] = pd.to_numeric(p_df["field_y"], errors="coerce").fillna(34.0)
+    has_shots = "p_shots" in p_df.columns
+    has_kp = "p_key_passes" in p_df.columns
+    has_rat = "p_rating" in p_df.columns
+
+    total_pts = float(len(p_df))
+    stats = {}
+    for pk, grp in p_df.groupby("pk", sort=False):
+        xs = grp["fx"].values
+        ys = grp["fy"].values
+        pos = str(grp["position"].iloc[0]).strip().upper() if "position" in grp.columns else "CM"
+        xt_arr = np.full(len(xs), 0.012, dtype=float)
+        xt_arr[(xs >= 60.0) & (75.0 > xs)] = 0.025
+        xt_arr[(xs >= 75.0) & (88.5 > xs)] = 0.055
+        xt_arr[(xs >= 88.5) & ((20.0 > ys) | (ys > 48.0))] = 0.075
+        xt_arr[(xs >= 88.5) & (ys >= 20.0) & (48.0 >= ys)] = 0.180
+        xt_arr[(xs >= 98.0) & (ys >= 25.0) & (43.0 >= ys)] = 0.280
+
+        p_shots = float(pd.to_numeric(grp["p_shots"], errors="coerce").fillna(0.0).iloc[0]) if has_shots else 0.0
+        p_kp = float(pd.to_numeric(grp["p_key_passes"], errors="coerce").fillna(0.0).iloc[0]) if has_kp else 0.0
+        p_rat = float(pd.to_numeric(grp["p_rating"], errors="coerce").fillna(0.0).iloc[0]) if has_rat else 0.0
+
+        att_cnt = int(np.sum(xs >= 70.0))
+        box_cnt = int(np.sum((xs >= 88.5) & (ys >= 13.84) & (48.0 >= ys)))
+        flank_cnt = int(np.sum((xs >= 65.0) & ((13.84 > ys) | (ys > 54.16))))
+        xt_sum = float(np.sum(xt_arr))
+        sharpness = xt_sum + 0.22 * p_shots + 0.18 * p_kp
+
+        stats[pk] = {
+            "pos": pos,
+            "mean_x": float(np.mean(xs)),
+            "mean_y": float(np.mean(ys)),
+            "touches": int(len(grp)),
+            "touch_share": float(len(grp)) / max(total_pts, 1.0),
+            "xt_sum": xt_sum,
+            "sharpness": sharpness,
+            "p_shots": p_shots,
+            "p_key_passes": p_kp,
+            "p_rating": p_rat,
+            "att_cnt": att_cnt,
+            "box_cnt": box_cnt,
+            "flank_cnt": flank_cnt,
+        }
+    return stats
+
+
+def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, p_stats):
+    """Вычисляет 5 ортогональных тактических фишек (M1..M5) в единой нормированной шкале."""
+    poss = float(raw_info.get("poss", 50.0))
+    pps = float(raw_info.get("passes_per_shot", 40.0))
+    line = float(raw_info.get("avg_x", 52.5))
+    box = float(raw_info.get("box_pct", 5.0))
+    flank_pct = float(raw_info.get("flank_att_pct", 20.0))
+
+    # M1: Кинжальный вертикальный удар
+    vert_eff = float(np.clip((44.0 - pps) / 24.0, 0.0, 1.5))
+    counter_boost = 1.25 if 47.0 > poss else (0.95 if 54.0 > poss else 0.55)
+    m1 = float(np.clip((eff_xt / 3.4) * (0.50 + 0.55 * vert_eff) * counter_boost, 0.0, 1.65))
+
+    # M2: Позиционное удушение (среднее геометрическое 4 факторов без арифметического занижения)
+    ctrl_f = float(np.clip((poss - 44.0) / 15.0, 0.0, 1.65))
+    if ctrl_f <= 0.05:
+        m2 = 0.0
+    else:
+        line_f = float(np.clip((line - 47.5) / 7.5, 0.25, 1.55))
+        struct_f = float(np.clip((0.92 - h_val) / 0.18, 0.35, 1.45))
+        box_f = float(np.clip(box / 4.8, 0.30, 1.55))
+        geom_mean = (ctrl_f * line_f * struct_f * box_f) ** 0.25
+        m2 = float(np.clip(geom_mean * 1.15, 0.0, 1.65))
+
+    # M3: Асимметричный фланговый перегруз (без искусственного пола 0.15 при слабых флангах)
+    dominant_flank = "center"
+    if df_match is not None and len(df_match) > 0 and "field_x" in df_match.columns and "field_y" in df_match.columns:
+        p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
+        xs = pd.to_numeric(p_df["field_x"], errors="coerce").fillna(52.5).values
+        ys = pd.to_numeric(p_df["field_y"], errors="coerce").fillna(34.0).values
+        att_m = xs >= 65.0
+        if int(np.sum(att_m)) >= 5:
+            y_att = ys[att_m]
+            left_sh = float(np.mean(18.0 > y_att))
+            right_sh = float(np.mean(y_att > 50.0))
+            if left_sh > right_sh + 0.04:
+                dominant_flank = "left"
+            elif right_sh > left_sh + 0.04:
+                dominant_flank = "right"
+    flank_excess = float(np.clip((flank_pct - 21.0) / 13.0, 0.0, 1.55))
+    m3 = float(np.clip(flank_excess * (0.75 + 0.25 * (eff_xt / 3.2)), 0.0, 1.55))
+
+    # M4: Железный монолит / Антихрупкость
+    compact_f = float(np.clip((41.0 - spread_val) / 10.5, 0.15, 1.6))
+    low_f = float(np.clip((55.0 - line) / 8.5, 0.25, 1.55))
+    clean_f = 1.40 if (ga == 0) else (1.12 if ga == 1 else (0.55 if ga >= 2 else 0.98))
+    m4 = float(np.clip((0.50 + 0.65 * compact_f) * low_f * clean_f, 0.0, 1.60))
+
+    # M5: Гравитация лидера (нормализованный порог 0.40 над базовой геометрией форвардов)
+    if p_stats and len(p_stats) >= 5:
+        sharps = np.array([v.get("sharpness", v["xt_sum"]) for v in p_stats.values()], dtype=float)
+        tot_sh = float(np.sum(sharps))
+        if tot_sh > 0:
+            shares = np.sort(sharps / tot_sh)[::-1]
+            top2_share = float(np.sum(shares[:2]))
+            hhi = float(np.sum(shares ** 2))
+            conc_f = float(np.clip((top2_share - 0.40) / 0.22, 0.0, 1.55))
+            m5 = conc_f * (0.85 + 2.2 * max(0.0, hhi - 0.11)) * (eff_xt / 3.1)
+            m5 = float(np.clip(m5, 0.0, 1.65))
+        else:
+            m5 = 0.0
+    else:
+        m5 = 0.0
+
+    return {
+        "M1": round(float(m1), 4),
+        "M2": round(float(m2), 4),
+        "M3": round(float(m3), 4),
+        "M4": round(float(m4), 4),
+        "M5": round(float(m5), 4),
+        "dominant_flank": dominant_flank,
+    }
 
 
 def _compute_shannon_entropy(df_match):
