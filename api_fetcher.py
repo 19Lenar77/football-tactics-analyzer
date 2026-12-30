@@ -904,7 +904,7 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
     return None, exact_date, "Матч на указанную дату не найден в API 2"
 
 def _get_cached_club_squad(team_clean):
-    """Возвращает кэшированную заявку клуба (из API 3) без повторных сетевых запросов."""
+    """Возвращает заявку клуба (кэш -> 1 запрос в Football-Data.org /teams/{id}) для кросс-API синонимизации."""
     sq = TEAM_ID_CACHE.get(f"squad_by_name_{team_clean}")
     if isinstance(sq, list) and sq:
         return sq
@@ -913,6 +913,63 @@ def _get_cached_club_squad(team_clean):
         sq2 = TEAM_ID_CACHE.get(f"fd_squad_{fd_tid}")
         if isinstance(sq2, list) and sq2:
             return sq2
+
+    if not FOOTBALL_DATA_TOKEN or "вставьте" in FOOTBALL_DATA_TOKEN:
+        return []
+
+    headers = {"X-Auth-Token": FOOTBALL_DATA_TOKEN}
+    base_url = "https://api." + "football-data.org/v4"
+    core_words = get_core_words(team_clean)
+
+    if not fd_tid:
+        for k_cached, v_id in list(TEAM_ID_CACHE.items()):
+            if k_cached.startswith("fd_raw_") and all(w in k_cached for w in core_words):
+                fd_tid = v_id
+                TEAM_ID_CACHE[f"fd_{team_clean}"] = fd_tid
+                _save_json_dict(TEAM_ID_FILE, TEAM_ID_CACHE)
+                break
+
+    if not fd_tid:
+        for comp in ("PL", "ELC", "PD", "SA", "BL1", "FL1"):
+            if comp in FD_COMP_LOADED:
+                continue
+            try:
+                time.sleep(6.2)
+                r = requests.get(f"{base_url}/competitions/{comp}/teams", headers=headers, timeout=15)
+                if r.status_code == 200:
+                    FD_COMP_LOADED.add(comp)
+                    for t_obj in r.json().get("teams", []):
+                        tid = t_obj.get("id")
+                        nm = norm_team(t_obj.get("name", ""))
+                        sh = norm_team(t_obj.get("shortName", ""))
+                        tla = norm_team(t_obj.get("tla", ""))
+                        if tid:
+                            TEAM_ID_CACHE[f"fd_raw_{nm}_{sh}_{tla}"] = tid
+                            if all(w in nm for w in core_words) or all(w in sh for w in core_words):
+                                fd_tid = tid
+                                TEAM_ID_CACHE[f"fd_{team_clean}"] = fd_tid
+                    _save_json_dict(TEAM_ID_FILE, TEAM_ID_CACHE)
+                elif r.status_code == 429:
+                    time.sleep(15.0)
+            except Exception:
+                pass
+            if fd_tid:
+                break
+
+    if not fd_tid:
+        return []
+
+    try:
+        time.sleep(6.2)
+        r_sq = requests.get(f"{base_url}/teams/{fd_tid}", headers=headers, timeout=15)
+        if r_sq.status_code == 200:
+            sq_list = r_sq.json().get("squad") or []
+            TEAM_ID_CACHE[f"fd_squad_{fd_tid}"] = sq_list
+            TEAM_ID_CACHE[f"squad_by_name_{team_clean}"] = sq_list
+            _save_json_dict(TEAM_ID_FILE, TEAM_ID_CACHE)
+            return sq_list
+    except Exception:
+        pass
     return []
 
 
