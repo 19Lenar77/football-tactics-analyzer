@@ -1301,11 +1301,25 @@ def run_local_autonomous_matchup(matches_list, upcoming_match=None, city_name=""
         df_m = loaded_dfs.get(key)
         if df_m is None or len(df_m) < 10:
             continue
-        dt_obj = _parse_dt(m.get("date", ""))
-        raw_sig = build_match_signature(df_m)
+
+        raw_s = str(m.get("date", "")).strip()
+        fixed_s = re.sub(r"^(\d{2})\.(\d{2})0?(20\d{2})$", r"\1.\2.\3", raw_s)
+        digits = re.sub(r"\D", "", fixed_s)
+        if len(digits) == 8:
+            dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[4:8]}"
+        elif len(digits) == 9 and digits[4] == "0":
+            dt_s = f"{digits[:2]}.{digits[2:4]}.{digits[5:9]}"
+        else:
+            dt_s = fixed_s
+        try:
+            dt_obj = pd.to_datetime(dt_s, dayfirst=True)
+        except Exception:
+            dt_obj = pd.Timestamp.min
+
+        raw_sig = build_match_signature(df_m, str(m.get("team", "")).strip())
         rec = {
             "dt": dt_obj,
-            "date": str(m.get("date", "")).strip(),
+            "date": dt_s,
             "team": str(m.get("team", "")).strip(),
             "df": df_m,
             "sig": raw_sig,
@@ -1315,45 +1329,84 @@ def run_local_autonomous_matchup(matches_list, upcoming_match=None, city_name=""
         else:
             items_b.append(rec)
 
-    if len(items_a) < 2 or len(items_b) < 2:
+    if len(items_a) < 3 or len(items_b) < 3:
         raise ValueError(
-            "Недостаточно загруженных матчей для расчёта.\n" + "\n".join(fetch_logs)
+            "Недостаточно загруженных матчей для расчёта (нужно минимум по 3 игры).\n"
+            + "\n".join(fetch_logs)
         )
 
-    hist_df = load_learning_db()
+    db_path = get_learning_db_path()
+    hist_df = (
+        pd.read_csv(db_path, sep=";", encoding="utf-8-sig", dtype=str, keep_default_na=False)
+        if os.path.exists(db_path)
+        else pd.DataFrame()
+    )
+    if not hist_df.empty:
+        hist_df = hist_df.fillna("").replace({"nan": "", "NaN": ""})
+
     w, _ = summarize_accuracy(hist_df)
 
     eff_city = str(up_ctx.get("city") or city_name or "").strip()
     eff_date = str(match_date or up_ctx.get("date") or "").strip()
 
-    prof_a = analyze_team_steps(items_a, w)
-    prof_b = analyze_team_steps(items_b, w)
-    res = evaluate_positional_matrix(prof_a, prof_b, w, city_name=eff_city, match_date=eff_date, up_ctx=up_ctx)
+    pa = analyze_team_steps(items_a, w)
+    pb = analyze_team_steps(items_b, w)
+    res = evaluate_positional_matrix(pa, pb, w, city_name=eff_city, match_date=eff_date, up_ctx=up_ctx)
 
     row_dict = {
-        "Дата": eff_date,
-        "Город": eff_city,
-        "Команда А": prof_a["team"],
-        "Команда Б": prof_b["team"],
+        "Дата": "",
+        "Команда А": pa["team"],
+        "Команда Б": pb["team"],
+        "Факт счёт": "",
+        "Проверка": "⏳ Ждёт дату и счёт",
+        "Индекс А vs Б": f"{res['diff']:+.2f}",
+        "Сигнал модели (5 игр + Б.Г. Чирва)": res["sig"],
+        "Итоговый комментарий": res["comment"],
+        "Пошаговый разбор": res["steps_detail"],
+        "Игр в серии": f"{pa['n']} vs {pb['n']}",
+        "А: Серия (снизу вверх)": pa["dates"],
+        "Б: Серия (снизу вверх)": pb["dates"],
+        "А: xT": res["xt_a"],
+        "Б: xT": res["xt_b"],
+        "А: Стаб %": res["stab_a"],
+        "Б: Стаб %": res["stab_b"],
+        "А: Тренд посл.": res["tr_a"],
+        "Б: Тренд посл.": res["tr_b"],
         "А: ЗА<=35м %": res["az_a"],
         "Б: ЗА<=35м %": res["az_b"],
         "А: Штрафная %": res["bx_a"],
         "Б: Штрафная %": res["bx_b"],
-        "А: xT": res["xt_a"],
-        "Б: xT": res["xt_b"],
-        "А: Линия(м)": res["ln_a"],
-        "Б: Линия(м)": res["ln_b"],
-        "А: Тренд": res["tr_a"],
-        "Б: Тренд": res["tr_b"],
-        "Перевес А-Б": res["diff"],
+        "А: Линия (свеж.)": f"{res['ln_a']}м",
+        "Б: Линия (свеж.)": f"{res['ln_b']}м",
+    }
+
+    target_idx = None
+    if not hist_df.empty and "Команда А" in hist_df.columns and "Команда Б" in hist_df.columns:
+        dup_mask = (
+            (hist_df["Команда А"].astype(str).str.strip() == pa["team"]) &
+            (hist_df["Команда Б"].astype(str).str.strip() == pb["team"]) &
+            (hist_df["Факт счёт"].astype(str).str.strip() == "")
+        )
+        if dup_mask.any():
+            target_idx = int(hist_df[dup_mask].index[-1])
+
+    if target_idx is not None:
+        for col_k, val_v in row_dict.items():
+            hist_df.at[target_idx, col_k] = str(val_v)
+    else:
+        str_row = {k: str(v) for k, v in row_dict.items()}
+        hist_df = pd.concat([hist_df, pd.DataFrame([str_row])], ignore_index=True).fillna("")
+
+    hist_df.to_csv(db_path, index=False, sep=";", encoding="utf-8-sig")
+
+    ui_summary = {
+        "Команда А": pa["team"],
+        "Команда Б": pb["team"],
+        "Перевес А-Б": f"{res['diff']:+.2f}",
         "Рекомендация модели": res["sig"],
         "Комментарий (почему так)": res["comment"],
-        "Факт счёт": "",
-        "Проверка": "Ожидает счёт",
-        "Пошаговый разбор (1->5)": res["steps_detail"],
     }
-    updated_df = append_or_update_record(row_dict)
-    return row_dict, updated_df, fetch_logs
+    return ui_summary, hist_df, fetch_logs
 
 def _evaluate_row_check(r):
     s_i = str(r.get("Факт счёт", "")).strip()
