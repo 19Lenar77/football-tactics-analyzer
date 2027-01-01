@@ -12,6 +12,18 @@ import pandas as pd
 import requests
 
 
+def _load_json_dict(path):
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
 def _get_base_dir():
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
@@ -92,18 +104,6 @@ TEAM_MATCHES_CACHE = _load_team_matches_cache()
 WEATHER_DAY_CACHE = {}
 FD_COMP_LOADED = set()
 _LAST_API2_TS = 0.0
-
-
-def _load_json_dict(path):
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
-    return {}
 
 
 def _save_json_dict(path, data):
@@ -249,11 +249,8 @@ def clear_all_cache():
             if fname.endswith(".csv") or fname in (
                 "_team_ids.json", "_team_matches_cache.json", "_api_quota_lock.json"
             ):
-                try:
-                    os.remove(os.path.join(CACHE_DIR, fname))
-                    removed += 1
-                except Exception:
-                    pass
+                os.remove(os.path.join(CACHE_DIR, fname))
+                removed += 1
     TEAM_ID_CACHE.clear()
     TEAM_MATCHES_CACHE.clear()
     WEATHER_DAY_CACHE.clear()

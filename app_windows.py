@@ -1567,9 +1567,14 @@ class FootballTacticsApp:
             "Удалить сохранённые матчи и кэш API из папки match_cache? Кэш городов будет сохранён.",
         ):
             return
-        removed = clear_all_cache()
-        self.status_var.set(f"Кэш очищен (удалено файлов: {removed})")
-        messagebox.showinfo("Кэш очищен", f"Локальный кэш очищен.\nУдалено файлов: {removed}")
+        try:
+            clear_all_cache()
+        except OSError as error:
+            self.status_var.set("Ошибка очистки кэша")
+            messagebox.showerror("Ошибка очистки кэша", str(error))
+            return
+        self.status_var.set("Кэш: 0")
+        messagebox.showinfo("Кэш очищен", "Кэш очищен (Кэш: 0)")
 
     def run_one_click_autonomous_forecast(self):
         from football_self_learning import run_local_autonomous_matchup
