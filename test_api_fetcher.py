@@ -17,12 +17,32 @@ class FakeResponse:
 
 
 class ESPNFetcherTests(unittest.TestCase):
+    def test_squad_filter_and_fuzzy_opponent_roots(self):
+        for squad in (
+            "Club W", "Women FC", "Feminino", "Femenino", "Femminile",
+            "Frauen", "Team U17", "Team U-17", "Team U18", "Team U19", "Team U20",
+            "Team U21", "Team U23", "Club B", "Club II", "Club 2",
+            "Club Reserves",
+        ):
+            with self.subTest(squad=squad):
+                self.assertTrue(api_fetcher.is_bad_squad(squad))
+        for actual, expected in (
+            ("Ajax", "Ajax"),
+            ("Inter d'Escaldes", "d'Escaldes"),
+            ("Ajax Amsterdam", "Ajax Amsterdam"),
+            ("Bodo/Glimt", "Bodo/Glimt"),
+            ("Union St. Gilloise", "St. Gilloise"),
+        ):
+            with self.subTest(actual=actual, expected=expected):
+                self.assertTrue(api_fetcher._opponent_name_matches(actual, expected))
+
     def test_fetches_real_stats_and_starting_lineup(self):
         scoreboard = {
             "events": [{
                 "id": "12345",
                 "date": "2026-12-16T19:00Z",
                 "status": {"type": {"completed": True, "state": "post"}},
+                "league": {"slug": "eng.1"},
                 "competitions": [{
                     "competitors": [
                         {
@@ -93,7 +113,7 @@ class ESPNFetcherTests(unittest.TestCase):
             api_fetcher.ESPN_DAY_CACHE.clear()
             with patch.object(api_fetcher.requests, "get", side_effect=fake_get) as get:
                 frame, match_date, source = api_fetcher.fetch_level_espn(
-                    "Arsenal", "Liverpool", "16.12.2026"
+                    "Arsenal", "Unknown opponent", "16.12.2026"
                 )
             self.assertEqual(source, "API 2 (ESPN)")
             self.assertEqual(match_date, "16.12.2026")
@@ -102,9 +122,12 @@ class ESPNFetcherTests(unittest.TestCase):
             self.assertEqual(float(frame["possession"].iloc[0]), 61.0)
             self.assertEqual(float(frame["passes"].iloc[0]), 520.0)
             self.assertEqual(int(frame["is_match_lineup"].iloc[0]), 1)
-            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_count, 4)
+            self.assertTrue(get.call_args_list[0].args[0].endswith("/scoreboard"))
             self.assertEqual(get.call_args_list[0].kwargs["params"]["dates"], "20261216")
-            self.assertEqual(get.call_args_list[1].kwargs["params"]["event"], "12345")
+            self.assertIn("/eng.1/summary", get.call_args_list[3].args[0])
+            self.assertEqual(get.call_args_list[3].kwargs["params"]["event"], "12345")
+            self.assertIn("all_20261216", api_fetcher.ESPN_DAY_CACHE)
         finally:
             api_fetcher.ESPN_DAY_CACHE.clear()
             api_fetcher.ESPN_DAY_CACHE.update(cache_before)
