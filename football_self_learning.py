@@ -6,6 +6,7 @@ import sys
 import urllib.parse
 import urllib.request
 import tkinter as tk
+from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 import numpy as np
 import pandas as pd
@@ -630,7 +631,28 @@ def _build_squad_interaction_graph(seq_steps):
 
 
 
-def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spread_late, eff_xt_w):
+def _calendar_days_between(last_match_date, next_match_date):
+    def parse(value):
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        text = str(value or "").strip()
+        for date_format in ("%d.%m.%Y", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(text[:10], date_format).date()
+            except ValueError:
+                continue
+        return None
+
+    last_date = parse(last_match_date)
+    next_date = parse(next_match_date)
+    return (next_date - last_date).days if last_date and next_date else None
+
+
+def _select_main_feature_and_human_factor(
+    step_records, w_steps, graph_info, spread_late, eff_xt_w, upcoming_match_date=None
+):
     """Определяет главную фишку команды r*, тренд gamma и нелинейный множитель состава eta_human."""
     n = len(step_records)
     keys = ["M1", "M2", "M3", "M4", "M5"]
@@ -703,22 +725,49 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
 
     eta_human = 1.0
     human_notes = []
+    rest_days = _calendar_days_between(
+        step_records[-1].get("date", "") if step_records else "",
+        upcoming_match_date,
+    )
+    dense_schedule = rest_days is not None and 0 <= rest_days <= 4
+    rotation_penalties = []
 
     if graph_info.get("has_graph"):
         if not graph_info.get("bridge_alive", True):
             b_sh = graph_info.get("bridge_share", 0.15)
-            eta_human *= float(np.clip(1.0 - 0.75 * max(b_sh, 0.22), 0.65, 0.84))
+            bridge_penalty = float(np.clip(1.0 - 0.75 * max(b_sh, 0.22), 0.65, 0.84))
             b_lbl = graph_info.get("bridge_label") or "связующий игрок"
-            human_notes.append(f"выпал ключевой связующий игрок {b_lbl} ({b_sh*100:.0f}% остроты)")
+            rotation_penalties.append((
+                bridge_penalty,
+                f"выпал ключевой связующий игрок {b_lbl} ({b_sh*100:.0f}% остроты)",
+            ))
         elif 0.82 > graph_info.get("graph_integrity", 1.0):
-            eta_human *= float(np.clip(graph_info["graph_integrity"], 0.74, 0.95))
-            human_notes.append("частично нарушена сыгранность связок в 5-м туре")
+            rotation_penalties.append((
+                float(np.clip(graph_info["graph_integrity"], 0.74, 0.95)),
+                "частично нарушена сыгранность связок в 5-м туре",
+            ))
 
     if not carriers_alive:
         pen_c = float(np.clip(1.0 - 0.65 * max(missing_share, 0.18), 0.70, 0.88))
-        eta_human *= pen_c
-        if missing_carrier_label and missing_carrier_label not in " ".join(human_notes):
-            human_notes.append(f"не вышел носитель главной фишки {missing_carrier_label}")
+        carrier_note = (
+            f"вероятный тактический отдых носителя главной фишки {missing_carrier_label} "
+            "перед следующим матчем"
+            if dense_schedule else
+            f"не вышел носитель главной фишки {missing_carrier_label}"
+        )
+        rotation_penalties.append((pen_c, carrier_note))
+
+    if spread_late > 72.5:
+        spread_pen = float(np.exp(-0.045 * (spread_late - 72.5)))
+        rotation_penalties.append((
+            spread_pen,
+            f"растянутые линии ({spread_late:.1f}м) ослабили командную связность",
+        ))
+
+    if rotation_penalties:
+        strongest_penalty, strongest_note = min(rotation_penalties, key=lambda item: item[0])
+        eta_human *= strongest_penalty
+        human_notes.append(strongest_note)
 
     nb_cnt = graph_info.get("new_blood_cnt", 0)
     nb_q = graph_info.get("new_blood_quality", 1.0)
@@ -726,12 +775,10 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
         eta_human *= 1.14
         human_notes.append("продуктивная свежая кровь усилила игровой ритм")
 
-    if spread_late > 72.5:
-        spread_pen = float(np.exp(-0.045 * (spread_late - 72.5)))
-        eta_human *= spread_pen
-        human_notes.append(f"растянутые линии ({spread_late:.1f}м) ослабили командную связность")
-
-    eta_human = round(float(np.clip(eta_human, 0.52, 1.22)), 3)
+    eta_human = float(np.clip(eta_human, 0.80, 1.22))
+    if dense_schedule and eta_human < 1.0:
+        eta_human = 1.0 - 0.5 * (1.0 - eta_human)
+    eta_human = round(float(np.clip(eta_human, 0.80, 1.22)), 3)
     f_final = round(float(w_feats[r_star] * eta_human * (1.0 + 0.45 * gamma)), 4)
 
     flanks = [st["levers"]["dominant_flank"] for st in step_records[-3:]]
@@ -758,6 +805,8 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
         "leader_label": leader_label,
         "bridge_alive": graph_info.get("bridge_alive", True),
         "carriers_alive": carriers_alive,
+        "rest_days_to_next_match": rest_days,
+        "calendar_eta_adjusted": dense_schedule,
         "human_note": "; ".join(human_notes),
         "dom_flank": dom_flank,
     }
@@ -813,7 +862,7 @@ def summarize_accuracy(hist_df):
     acc = hits / active * 100.0
     return w, f"Точность: {hits} из {active} ({acc:.1f}%) | Веса: xT={w['w_xt']}, Зоны={w['w_eff']} | Игр: {len(played)}"
 
-def analyze_team_steps(items_list, w):
+def analyze_team_steps(items_list, w, upcoming_match_date=None):
     """Симметричный анализ серии (3..5 игр снизу вверх): составы + баланс атаки/обороны + нелинейный шум."""
 
     seq = sorted(items_list, key=lambda x: x["dt"])[-5:]
@@ -1047,7 +1096,7 @@ def analyze_team_steps(items_list, w):
 
     graph_info = _build_squad_interaction_graph(step_records)
     feature_pack = _select_main_feature_and_human_factor(
-        step_records, w_steps, graph_info, spread_late, eff_xt_w
+        step_records, w_steps, graph_info, spread_late, eff_xt_w, upcoming_match_date
     )
     avg_grid = sum(wk * s["zone_grid"] for wk, s in zip(w_steps, step_records))
 
@@ -1296,6 +1345,26 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
         tot_h = "Тотал 2–3"
 
     up_ctx = up_ctx or {}
+    upcoming_match_date = (
+        up_ctx.get("match_date") or match_date or up_ctx.get("date") or ""
+    )
+    rest_days_a = _calendar_days_between(
+        steps_a[-1].get("date", "") if steps_a else "",
+        upcoming_match_date,
+    )
+    rest_days_b = _calendar_days_between(
+        steps_b[-1].get("date", "") if steps_b else "",
+        upcoming_match_date,
+    )
+    dense_a = rest_days_a is not None and 0 <= rest_days_a <= 4
+    dense_b = rest_days_b is not None and 0 <= rest_days_b <= 4
+    eta_a = float(prof_a["feature_pack"]["eta_human"])
+    eta_b = float(prof_b["feature_pack"]["eta_human"])
+    if dense_a and not prof_a["feature_pack"].get("calendar_eta_adjusted", False) and eta_a < 1.0:
+        eta_a = 1.0 - 0.5 * (1.0 - eta_a)
+    if dense_b and not prof_b["feature_pack"].get("calendar_eta_adjusted", False) and eta_b < 1.0:
+        eta_b = 1.0 - 0.5 * (1.0 - eta_b)
+
     if up_ctx.get("weather_factor") is not None and str(up_ctx.get("city", "")).strip().lower() == city_name.strip().lower():
         w_mult = float(up_ctx.get("weather_factor", 1.0))
         weather_note = str(up_ctx.get("weather_note", ""))
@@ -1315,7 +1384,7 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     atk_b = max(0.0, float(prof_b.get("eff_xt_w", prof_b.get("xt_bal", 0.0))))
     lambda_a = (
         (0.50 + 0.46 * atk_a) *
-        float(prof_a["feature_pack"]["eta_human"]) *
+        eta_a *
         clash_info["attack_mult_a"] +
         0.30 * (float(prof_b.get("leak_w", 1.15)) - 1.0) +
         0.07 * (clash_info["clash_a"] - clash_info["clash_b"]) +
@@ -1323,7 +1392,7 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     )
     lambda_b = (
         (0.50 + 0.46 * atk_b) *
-        float(prof_b["feature_pack"]["eta_human"]) *
+        eta_b *
         clash_info["attack_mult_b"] +
         0.30 * (float(prof_a.get("leak_w", 1.15)) - 1.0) +
         0.07 * (clash_info["clash_b"] - clash_info["clash_a"])
@@ -1333,6 +1402,9 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
             lambda_b += 0.15
         if not prof_b["feature_pack"]["bridge_alive"]:
             lambda_a += 0.15
+    if dense_a and dense_b:
+        lambda_a *= 0.92
+        lambda_b *= 0.92
     lambda_a = float(np.clip(lambda_a, 0.35, 3.20))
     lambda_b = float(np.clip(lambda_b, 0.35, 3.20))
 
@@ -1436,10 +1508,10 @@ def run_local_autonomous_matchup(matches_list, upcoming_match=None, city_name=""
     w, _ = summarize_accuracy(hist_df)
 
     eff_city = str(up_ctx.get("city") or city_name or "").strip()
-    eff_date = str(match_date or up_ctx.get("date") or "").strip()
+    eff_date = str(match_date or up_ctx.get("match_date") or up_ctx.get("date") or "").strip()
 
-    pa = analyze_team_steps(items_a, w)
-    pb = analyze_team_steps(items_b, w)
+    pa = analyze_team_steps(items_a, w, upcoming_match_date=eff_date)
+    pb = analyze_team_steps(items_b, w, upcoming_match_date=eff_date)
     res = evaluate_positional_matrix(pa, pb, w, city_name=eff_city, match_date=eff_date, up_ctx=up_ctx)
 
     row_dict = {
@@ -1618,8 +1690,8 @@ def open_self_learning_dialog(app):
             up_ctx = getattr(app, "upcoming_context", {}) or {}
             if not city_var.get().strip() and up_ctx.get("city"):
                 city_var.set(str(up_ctx.get("city", "")).strip())
-            if not mdate_var.get().strip() and up_ctx.get("date"):
-                mdate_var.set(str(up_ctx.get("date", "")).strip())
+            if not mdate_var.get().strip() and (up_ctx.get("match_date") or up_ctx.get("date")):
+                mdate_var.set(str(up_ctx.get("match_date") or up_ctx.get("date")).strip())
 
             slots = {"main": [], "cand_1": []}
             for sid, blk in (("main", main_blk), ("cand_1", cand_blk)):
@@ -1666,8 +1738,11 @@ def open_self_learning_dialog(app):
                 return
 
             w, _ = summarize_accuracy(df_holder["df"])
-            pa = analyze_team_steps(slots["main"], w)
-            pb = analyze_team_steps(slots["cand_1"], w)
+            next_match_date = str(
+                mdate_var.get() or up_ctx.get("match_date") or up_ctx.get("date") or ""
+            ).strip()
+            pa = analyze_team_steps(slots["main"], w, upcoming_match_date=next_match_date)
+            pb = analyze_team_steps(slots["cand_1"], w, upcoming_match_date=next_match_date)
             res = evaluate_positional_matrix(
                 pa, pb, w,
                 city_name=city_var.get(),
