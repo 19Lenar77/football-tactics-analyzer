@@ -25,6 +25,8 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 KEYS_FILE = os.path.join(BASE_DIR, "api_keys.json")
 TEAM_ID_FILE = os.path.join(CACHE_DIR, "_team_ids.json")
 CITY_CACHE_FILE = os.path.join(CACHE_DIR, "_team_cities.json")
+TEAM_MATCHES_FILE = os.path.join(CACHE_DIR, "_team_matches_cache.json")
+API_QUOTA_LOCK_FILE = os.path.join(CACHE_DIR, "_api_quota_lock.json")
 
 _DEFAULT_KEYS = {
     "rapidapi_keys": [
@@ -71,7 +73,22 @@ HOST_1 = "sofascore.p." + "rapidapi.com"
 HOST_2 = "api-football186.p." + "rapidapi.com"
 HOST_3 = "free-api-live-football-data.p." + "rapidapi.com"
 
-TEAM_MATCHES_CACHE = {}
+_TEAM_MATCHES_CACHE_TTL = 12 * 60 * 60
+
+
+def _load_team_matches_cache():
+    saved = _load_json_dict(TEAM_MATCHES_FILE)
+    try:
+        cache_age = time.time() - float(saved.get("ts", 0) or 0)
+    except (TypeError, ValueError):
+        return {}
+    if cache_age > _TEAM_MATCHES_CACHE_TTL:
+        return {}
+    data = saved.get("data", {})
+    return data if isinstance(data, dict) else {}
+
+
+TEAM_MATCHES_CACHE = _load_team_matches_cache()
 WEATHER_DAY_CACHE = {}
 FD_COMP_LOADED = set()
 _LAST_API2_TS = 0.0
@@ -96,8 +113,87 @@ def _save_json_dict(path, data):
         pass
 
 
+def _save_team_matches_cache():
+    _save_json_dict(TEAM_MATCHES_FILE, {"ts": time.time(), "data": TEAM_MATCHES_CACHE})
+
+
+def _today_quota_locks():
+    today = datetime.now().strftime("%Y-%m-%d")
+    saved = _load_json_dict(API_QUOTA_LOCK_FILE)
+    if saved.get("date") != today:
+        saved = {"date": today, "locked": []}
+        _save_json_dict(API_QUOTA_LOCK_FILE, saved)
+    locks = saved.get("locked", [])
+    return today, locks if isinstance(locks, list) else []
+
+
+def _quota_pair(host, key):
+    return {"host": str(host or ""), "key_suffix": str(key or "")[-6:]}
+
+
+def _quota_is_locked(host, key):
+    pair = _quota_pair(host, key)
+    _, locks = _today_quota_locks()
+    return pair in locks
+
+
+def _lock_quota(host, key):
+    today, locks = _today_quota_locks()
+    pair = _quota_pair(host, key)
+    if pair not in locks:
+        locks.append(pair)
+    _save_json_dict(API_QUOTA_LOCK_FILE, {"date": today, "locked": locks})
+
+
+class _QuotaBlockedResponse:
+    status_code = 429
+    content = b""
+
+    @staticmethod
+    def json():
+        return {}
+
+
+def _quota_aware_get(url, headers=None, **kwargs):
+    headers = headers if headers is not None else {}
+    host = headers.get("x-rapidapi-host") or urllib.parse.urlparse(url).hostname or ""
+    key_header = "x-apisports-key" if headers.get("x-apisports-key") else "x-rapidapi-key"
+    key = headers.get(key_header, "")
+    if host in (HOST_1, HOST_2, HOST_3):
+        key_pool = RAPIDAPI_KEYS
+    elif "api-sports.io" in host:
+        key_pool = APISPORTS_KEYS
+    else:
+        key_pool = [key] if key else []
+
+    candidates = list(dict.fromkeys([key] + [candidate for candidate in key_pool if candidate != key]))
+    last_blocked = False
+    for candidate in candidates:
+        if not candidate or _quota_is_locked(host, candidate):
+            continue
+        request_headers = dict(headers)
+        request_headers[key_header] = candidate
+        try:
+            response = requests.get(url, headers=request_headers, **kwargs)
+        except Exception:
+            raise
+        try:
+            payload = response.json() if response.content else {}
+        except (ValueError, AttributeError):
+            payload = {}
+        limited = response.status_code in (403, 429) or _api_response_is_limited(payload)
+        if limited:
+            _lock_quota(host, candidate)
+            last_blocked = True
+            continue
+        headers[key_header] = candidate
+        return response
+    return _QuotaBlockedResponse() if last_blocked or candidates else None
+
+
 TEAM_ID_CACHE = _load_json_dict(TEAM_ID_FILE)
 TEAM_CITY_CACHE = _load_json_dict(CITY_CACHE_FILE)
+_today_quota_locks()
 
 
 def cleanup_match_cache(max_age_days=75, max_total_mb=50.0):
@@ -148,7 +244,10 @@ def clear_all_cache():
     removed = 0
     if os.path.exists(CACHE_DIR):
         for fname in os.listdir(CACHE_DIR):
-            if fname.endswith(".csv") or fname in ("_team_cities.json", "_team_ids.json"):
+            if fname.endswith(".csv") or fname in (
+                "_team_cities.json", "_team_ids.json",
+                "_team_matches_cache.json", "_api_quota_lock.json",
+            ):
                 try:
                     os.remove(os.path.join(CACHE_DIR, fname))
                     removed += 1
@@ -633,9 +732,11 @@ def extract_upcoming_context(up_info):
 
 def fetch_level_1_sofascore(team, opponent, exact_date):
     global API_1_EXHAUSTED, CURRENT_KEY_IDX
-    if API_1_EXHAUSTED or CURRENT_KEY_IDX >= len(RAPIDAPI_KEYS):
-        API_1_EXHAUSTED = True
-        return None, exact_date, "Лимит API 1 (Sofascore) исчерпан"
+    if not RAPIDAPI_KEYS:
+        return None, exact_date, "Нет ключей RapidAPI"
+    if CURRENT_KEY_IDX >= len(RAPIDAPI_KEYS):
+        CURRENT_KEY_IDX = 0
+    API_1_EXHAUSTED = False
 
     team_clean = resolve_team_name(team)
     core_words = get_core_words(team_clean)
@@ -663,7 +764,7 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
 
             for q_str in search_queries:
                 try:
-                    r = requests.get(
+                    r = _quota_aware_get(
                         "https://" + HOST_1 + "/search",
                         headers=headers,
                         params={"q": q_str, "type": "teams", "page": 0},
@@ -694,7 +795,7 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
             API_1_EXHAUSTED = True
             return None, exact_date, "429 Лимит Sofascore (все ключи)"
         if cand_ids:
-            TEAM_ID_CACHE[f"s1_list_{team_clean}"] = cand_ids[:3]
+            TEAM_ID_CACHE[f"s1_list_{team_clean}"] = cand_ids[:1]
             _save_json_dict(TEAM_ID_FILE, TEAM_ID_CACHE)
 
     if not cand_ids:
@@ -703,13 +804,14 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
     headers = {"x-rapidapi-key": RAPIDAPI_KEYS[CURRENT_KEY_IDX], "x-rapidapi-host": HOST_1}
     matched_team_id, event_id, is_home, real_date, gf_val, ga_val = None, None, True, exact_date, -1, -1
 
-    for tid in cand_ids[:3]:
+    cand_ids = cand_ids[:1]
+    for tid in cand_ids:
         if tid not in TEAM_MATCHES_CACHE:
             events_pool = []
             for pg in range(3):
                 time.sleep(0.25)
                 try:
-                    r_m = requests.get(
+                    r_m = _quota_aware_get(
                         "https://" + HOST_1 + "/teams/get-last-matches",
                         headers=headers,
                         params={"teamId": tid, "pageIndex": pg},
@@ -719,7 +821,7 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
                         CURRENT_KEY_IDX += 1
                         if CURRENT_KEY_IDX < len(RAPIDAPI_KEYS):
                             headers["x-rapidapi-key"] = RAPIDAPI_KEYS[CURRENT_KEY_IDX]
-                            r_m = requests.get(
+                            r_m = _quota_aware_get(
                                 "https://" + HOST_1 + "/teams/get-last-matches",
                                 headers=headers,
                                 params={"teamId": tid, "pageIndex": pg},
@@ -733,6 +835,7 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
                 except Exception:
                     pass
             TEAM_MATCHES_CACHE[tid] = events_pool
+            _save_team_matches_cache()
 
         for ev in TEAM_MATCHES_CACHE.get(tid, []):
             h_name = norm_team(ev.get("homeTeam", {}).get("name", ""))
@@ -761,9 +864,9 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
 
     time.sleep(0.25)
     side = "home" if is_home else "away"
-    poss, shots, passes, crosses = 50.0, 10.0, 350.0, 14.0
+    poss, shots, passes, crosses = 0.0, 0.0, 0.0, 0.0
     try:
-        r_st = requests.get(
+        r_st = _quota_aware_get(
             "https://" + HOST_1 + "/matches/get-statistics",
             headers=headers,
             params={"matchId": event_id},
@@ -787,11 +890,13 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
                                 crosses = val
     except Exception:
         pass
+    if shots <= 0 and passes <= 0:
+        return None, real_date, "Статистика Sofascore (удары/пасы) отсутствует"
 
     time.sleep(0.25)
     players_lin = []
     try:
-        r_l = requests.get(
+        r_l = _quota_aware_get(
             "https://" + HOST_1 + "/matches/get-lineups",
             headers=headers,
             params={"matchId": event_id},
@@ -810,18 +915,13 @@ def _get_api2(url, headers, params=None, timeout=12):
     if elapsed < 0.72:
         time.sleep(0.72 - elapsed)
     _LAST_API2_TS = time.monotonic()
-    r = requests.get(url, headers=headers, params=params, timeout=timeout)
-    if r.status_code == 429:
-        time.sleep(62.0)
-        _LAST_API2_TS = time.monotonic()
-        r = requests.get(url, headers=headers, params=params, timeout=timeout)
+    r = _quota_aware_get(url, headers=headers, params=params, timeout=timeout)
     return r
 
 
 def fetch_level_2_apifootball186(team, opponent, exact_date):
     global API_2_EXHAUSTED
-    if API_2_EXHAUSTED:
-        return None, exact_date, "Лимит/доступ API 2 исчерпан"
+    API_2_EXHAUSTED = False
 
     team_clean = resolve_team_name(team)
     q_cores = get_core_words(team_clean)
@@ -850,7 +950,7 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                         if team_clean in (tn, fn) or all(w in tn for w in q_cores) or all(w in fn for w in q_cores):
                             cand_tids.append(tid)
                 if cand_tids:
-                    TEAM_ID_CACHE[f"s2_list_{team_clean}"] = cand_tids[:3]
+                    TEAM_ID_CACHE[f"s2_list_{team_clean}"] = cand_tids[:1]
                     _save_json_dict(TEAM_ID_FILE, TEAM_ID_CACHE)
                 break
         except Exception:
@@ -869,7 +969,8 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
         opp_cores = get_core_words(opp_clean)
         opp_word = opp_cores[0] if opp_cores else (max(opp_clean.split(), key=len) if opp_clean else opponent.lower())
 
-        for tid in cand_tids[:3]:
+        cand_tids = cand_tids[:1]
+        for tid in cand_tids:
             cache_m_key = f"s2_matches_{tid}"
             if cache_m_key not in TEAM_MATCHES_CACHE:
                 r_m = _get_api2(
@@ -882,6 +983,7 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                     TEAM_MATCHES_CACHE[cache_m_key] = r_m.json().get("response", {}).get("items", []) or []
                 else:
                     TEAM_MATCHES_CACHE[cache_m_key] = []
+                _save_team_matches_cache()
 
             for m_item in TEAM_MATCHES_CACHE.get(cache_m_key, []):
                 st_code = str(m_item.get("status", ""))
@@ -919,7 +1021,7 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                     TEAM_ID_CACHE[f"s2_list_{team_clean}"] = [tid]
                     _save_json_dict(TEAM_ID_FILE, TEAM_ID_CACHE)
                     m_id = m_item.get("mid") or m_item.get("id")
-                    poss, shots, passes, crosses = 50.0, 10.0, 350.0, 14.0
+                    poss, shots, passes, crosses = 0.0, 0.0, 0.0, 0.0
                     gf_val, ga_val = -1, -1
                     side_key = "home" if is_home else "away"
 
@@ -945,6 +1047,8 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                                     passes = v
                                 elif "crosses" in nm:
                                     crosses = v
+                    if shots <= 0 and passes <= 0:
+                        return None, exact_date, "Статистика API 2 (удары/пасы) отсутствует"
 
                     players_lin2 = []
                     lu_raw = m_item.get("lineups") or m_item.get("players") or {}
@@ -1005,9 +1109,91 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
 
 
 def _api_response_is_limited(data):
-    errors = data.get("errors", {}) if isinstance(data, dict) else {}
-    error_text = norm_team(json.dumps(errors, ensure_ascii=False))
-    return any(token in error_text for token in ("limit", "quota", "rate", "too many", "requests"))
+    if isinstance(data, dict):
+        error = {
+            key: data.get(key)
+            for key in ("errors", "error", "message", "detail")
+            if key in data
+        }
+        error_text = json.dumps(error, ensure_ascii=False).lower()
+    else:
+        error_text = str(data).lower()
+    return any(token in error_text for token in ("plan", "limit", "quota", "subscribed"))
+
+
+def _freelive_stats(payload, is_home):
+    """Reads the grouped ``stats: [home, away]`` shape returned by Free Live."""
+    values = {}
+
+    def visit(node):
+        if isinstance(node, dict):
+            labels = " ".join(
+                str(node.get(label) or "")
+                for label in ("title", "key", "name", "type")
+            ).lower()
+            pair = node.get("stats")
+            if labels and isinstance(pair, list) and len(pair) >= 2 and not any(
+                isinstance(value, (dict, list)) for value in pair[:2]
+            ):
+                values[labels] = pair[0 if is_home else 1]
+            for child in node.values():
+                if isinstance(child, (dict, list)):
+                    visit(child)
+        elif isinstance(node, list):
+            for child in node:
+                visit(child)
+
+    visit(payload)
+    result = {"poss": 0.0, "shots": 0.0, "passes": 0.0, "crosses": 0.0}
+    for name, value in values.items():
+        normalized = norm_team(name)
+        compact = re.sub(r"[^a-z]", "", normalized)
+        try:
+            numeric = float(str(value).replace("%", "").strip())
+        except (TypeError, ValueError):
+            continue
+        if "ball possession" in normalized or "ballpossession" in compact or normalized == "possession":
+            result["poss"] = numeric
+        elif "total shots" in normalized or "totalshots" in compact or normalized == "shots":
+            result["shots"] = numeric
+        elif "passes" in normalized:
+            result["passes"] = numeric
+        elif "crosses" in normalized:
+            result["crosses"] = numeric
+    return result
+
+
+def _freelive_lineup(payload, side):
+    response = payload.get("response", payload) if isinstance(payload, dict) else {}
+    side_data = response.get(side, {}) if isinstance(response, dict) else {}
+    if isinstance(side_data, list):
+        players = side_data
+    elif isinstance(side_data, dict):
+        players = side_data.get("starters") or side_data.get("players") or []
+    else:
+        players = []
+
+    normalized = []
+    for item in players:
+        if not isinstance(item, dict):
+            continue
+        player_data = item.get("player") if isinstance(item.get("player"), dict) else item
+        player = {
+            "id": player_data.get("id", item.get("id")),
+            "name": player_data.get("name", item.get("name")),
+            "position": player_data.get("position", item.get("position")),
+            "shirtNumber": player_data.get("shirtNumber", item.get("shirtNumber")),
+        }
+        stats = (
+            item.get("stats") or item.get("statistics") or
+            player_data.get("stats") or player_data.get("statistics") or {}
+        )
+        if not isinstance(stats, dict):
+            stats = {"rating": stats}
+        if "rating" in item and "rating" not in stats:
+            stats["rating"] = item["rating"]
+        normalized.append({"player": player, "position": player["position"], "statistics": stats})
+    return normalized
 
 
 def _fetch_api_football_data(team, opponent, exact_date, get_json, source_name):
@@ -1107,40 +1293,52 @@ def _fetch_api_football_data(team, opponent, exact_date, get_json, source_name):
     if home_goals is not None and away_goals is not None:
         gf_val, ga_val = (home_goals, away_goals) if is_home else (away_goals, home_goals)
 
-    poss, shots, passes, crosses = 50.0, 10.0, 350.0, 14.0
-    stats_payload = get_json("/fixtures/statistics", {"fixture": fixture_id, "team": matched_tid})
-    for stat_item in (stats_payload or {}).get("response", []) or []:
-        stat_team = stat_item.get("team", {}) or {}
-        if str(stat_team.get("id", matched_tid)) != str(matched_tid):
-            continue
-        for statistic in stat_item.get("statistics", []) or []:
-            name = norm_team(statistic.get("type", ""))
-            value = statistic.get("value")
-            try:
-                numeric_value = float(str(value).replace("%", "").strip())
-            except (TypeError, ValueError):
+    poss, shots, passes, crosses = 0.0, 0.0, 0.0, 0.0
+    if source_name == "Free Live Football API":
+        stats_payload = get_json("/football-get-match-all-stats", {"match_id": fixture_id})
+        parsed = _freelive_stats(stats_payload or {}, is_home)
+        poss, shots, passes, crosses = (
+            parsed["poss"], parsed["shots"], parsed["passes"], parsed["crosses"]
+        )
+        lineups_payload = get_json("/football-get-match-lineup", {"match_id": fixture_id})
+        players = _freelive_lineup(lineups_payload or {}, "home" if is_home else "away")
+    else:
+        stats_payload = get_json("/fixtures/statistics", {"fixture": fixture_id, "team": matched_tid})
+        for stat_item in (stats_payload or {}).get("response", []) or []:
+            stat_team = stat_item.get("team", {}) or {}
+            if str(stat_team.get("id", matched_tid)) != str(matched_tid):
                 continue
-            if name == "ball possession":
-                poss = numeric_value
-            elif name == "total shots":
-                shots = numeric_value
-            elif name == "total passes":
-                passes = numeric_value
-            elif name == "total crosses":
-                crosses = numeric_value
+            for statistic in stat_item.get("statistics", []) or []:
+                name = norm_team(statistic.get("type", ""))
+                value = statistic.get("value")
+                try:
+                    numeric_value = float(str(value).replace("%", "").strip())
+                except (TypeError, ValueError):
+                    continue
+                if name == "ball possession":
+                    poss = numeric_value
+                elif name == "total shots":
+                    shots = numeric_value
+                elif name == "total passes":
+                    passes = numeric_value
+                elif name == "total crosses":
+                    crosses = numeric_value
 
-    lineups_payload = get_json("/fixtures/lineups", {"fixture": fixture_id, "team": matched_tid})
-    players = []
-    for lineup in (lineups_payload or {}).get("response", []) or []:
-        lineup_team = lineup.get("team", {}) or {}
-        if str(lineup_team.get("id", "")) != str(matched_tid):
-            continue
-        for lineup_player in lineup.get("startXI", []) or []:
-            if isinstance(lineup_player, dict):
-                player = lineup_player.get("player", lineup_player)
-                if isinstance(player, dict):
-                    players.append({"player": player, "position": player.get("pos", "")})
-        break
+        lineups_payload = get_json("/fixtures/lineups", {"fixture": fixture_id, "team": matched_tid})
+        players = []
+        for lineup in (lineups_payload or {}).get("response", []) or []:
+            lineup_team = lineup.get("team", {}) or {}
+            if str(lineup_team.get("id", "")) != str(matched_tid):
+                continue
+            for lineup_player in lineup.get("startXI", []) or []:
+                if isinstance(lineup_player, dict):
+                    player = lineup_player.get("player", lineup_player)
+                    if isinstance(player, dict):
+                        players.append({"player": player, "position": player.get("pos", "")})
+            break
+
+    if shots <= 0 and passes <= 0:
+        return None, real_date, f"Статистика {source_name} (удары/пасы) отсутствует"
 
     seed = int(fixture_id) if str(fixture_id).isdigit() else abs(hash(str(fixture_id))) % 1000000
     df = build_full_pitch_df(
@@ -1158,7 +1356,7 @@ def _request_apisports(path, params):
     for offset in range(total):
         idx = (CURRENT_AS_KEY_IDX + offset) % total
         try:
-            response = requests.get(
+            response = _quota_aware_get(
                 "https://v3.football.api-sports.io" + path,
                 headers={"x-apisports-key": APISPORTS_KEYS[idx]},
                 params=params,
@@ -1177,7 +1375,7 @@ def _request_apisports(path, params):
 
 
 def fetch_level_apisports(team, opponent, exact_date):
-    if API_AS_EXHAUSTED or not APISPORTS_KEYS:
+    if not APISPORTS_KEYS:
         return None, exact_date, "Ключ API-Sports не задан или лимит исчерпан"
     try:
         return _fetch_api_football_data(
@@ -1193,7 +1391,7 @@ def _request_freelive(path, params):
         return None
     for key in reversed(RAPIDAPI_KEYS):
         try:
-            response = requests.get(
+            response = _quota_aware_get(
                 "https://" + HOST_3 + path,
                 headers={"x-rapidapi-key": key, "x-rapidapi-host": HOST_3},
                 params=params,
@@ -1211,8 +1409,6 @@ def _request_freelive(path, params):
 
 
 def fetch_level_freelive(team, opponent, exact_date):
-    if API_3_EXHAUSTED:
-        return None, exact_date, "Лимит free-live-football API исчерпан"
     try:
         return _fetch_api_football_data(
             team, opponent, exact_date, _request_freelive, "Free Live Football API"
@@ -1223,7 +1419,7 @@ def fetch_level_freelive(team, opponent, exact_date):
 
 def fetch_level_3_footballdata(team, opponent, exact_date):
     global API_3_EXHAUSTED
-    if API_3_EXHAUSTED or not FOOTBALL_DATA_TOKEN or "вставьте" in FOOTBALL_DATA_TOKEN:
+    if not FOOTBALL_DATA_TOKEN or "вставьте" in FOOTBALL_DATA_TOKEN:
         return None, exact_date, "Токен Football-Data не задан"
 
     headers = {"X-Auth-Token": FOOTBALL_DATA_TOKEN}
@@ -1303,15 +1499,30 @@ def fetch_level_3_footballdata(team, opponent, exact_date):
                     ft = m_item.get("score", {}).get("fullTime", {})
                     g_for = int(ft.get("home") or 0) if is_home else int(ft.get("away") or 0)
                     g_ag = int(ft.get("away") or 0) if is_home else int(ft.get("home") or 0)
-                    seed = int(m_id) if m_id else abs(hash(f"{team}_{opponent}")) % 1000000
-                    poss = min(max(46.0 + (4.0 if is_home else -2.0) + (g_for - g_ag) * 3.5 + (seed % 9) - 4, 32.0), 68.0)
-                    shots = max(6.0 + g_for * 3.0 + (2.0 if is_home else 0.0) + (seed % 5), 4.0)
-                    passes = round(poss * 7.8 + (seed % 40) - 20, 0)
-                    crosses = max(10.0 + g_for * 2.0 + (seed % 7), 6.0)
+                    poss, shots, passes, crosses = 0.0, 0.0, 0.0, 0.0
+                    for stat in m_item.get("statistics", []) or []:
+                        if not isinstance(stat, dict):
+                            continue
+                        stat_name = norm_team(stat.get("type", stat.get("name", "")))
+                        try:
+                            stat_value = float(str(stat.get("value", "")).replace("%", "").strip())
+                        except (TypeError, ValueError):
+                            continue
+                        if stat_name == "ball possession":
+                            poss = stat_value
+                        elif stat_name == "total shots":
+                            shots = stat_value
+                        elif stat_name == "total passes":
+                            passes = stat_value
+                        elif stat_name == "total crosses":
+                            crosses = stat_value
+                    if shots <= 0 and passes <= 0:
+                        return None, exact_date, "Статистика Football-Data (удары/пасы) отсутствует"
 
                     side_obj = m_item.get("homeTeam" if is_home else "awayTeam", {}) or {}
                     lu3 = side_obj.get("lineup") or []
                     has_real_lineup3 = bool(lu3)
+                    seed = int(m_id) if m_id else abs(hash(f"{team}_{opponent}")) % 1000000
                     df = build_full_pitch_df(
                         team, exact_date, seed, poss, shots, passes, crosses,
                         lu3 or None, g_for, g_ag, is_match_lineup=has_real_lineup3
@@ -1357,7 +1568,7 @@ def attach_past_weather(df_match, m_url, m_team, m_date):
     return df_match
 
 def fetch_all_matches_for_gui(matches_list, upcoming_match=None, progress_cb=None):
-    """Локальный сбор матчей (кэш -> Sofascore -> API-Sports -> API 2 -> Free Live) + погода."""
+    """Локальный сбор матчей (кэш -> Sofascore -> Free Live -> API-Sports -> API 2) + погода."""
     cleanup_match_cache(max_age_days=75, max_total_mb=50.0)
     upcoming_ctx = extract_upcoming_context(upcoming_match or {})
     loaded_dfs = {}
@@ -1384,11 +1595,11 @@ def fetch_all_matches_for_gui(matches_list, upcoming_match=None, progress_cb=Non
         else:
             df_res, _, status_msg = fetch_level_1_sofascore(m["team"], m["opponent"], f_date)
             if df_res is None or len(df_res) < 10:
+                df_res, _, status_msg = fetch_level_freelive(m["team"], m["opponent"], f_date)
+            if df_res is None or len(df_res) < 10:
                 df_res, _, status_msg = fetch_level_apisports(m["team"], m["opponent"], f_date)
             if df_res is None or len(df_res) < 10:
                 df_res, _, status_msg = fetch_level_2_apifootball186(m["team"], m["opponent"], f_date)
-            if df_res is None or len(df_res) < 10:
-                df_res, _, status_msg = fetch_level_freelive(m["team"], m["opponent"], f_date)
 
         if df_res is not None and len(df_res) >= 10:
             df_res = attach_past_weather(df_res, m.get("url", ""), m["team"], f_date)
