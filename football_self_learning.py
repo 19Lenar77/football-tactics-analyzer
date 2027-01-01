@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import sys
@@ -12,6 +13,7 @@ from flashscore_engine import build_match_signature, compute_similarity_details
 from football_excel_2003 import save_football_reports
 
 _WEATHER_CACHE = {}
+_WEATHER_CONDITIONS_CACHE = {}
 
 def get_learning_db_path():
     if getattr(sys, "frozen", False):
@@ -38,6 +40,7 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         results = g_data.get("results") or []
         if not results:
             _WEATHER_CACHE[cache_k] = (1.0, "")
+            _WEATHER_CONDITIONS_CACHE[cache_k] = (0.0, 0.0)
             return 1.0, ""
         lat, lon = results[0]["latitude"], results[0]["longitude"]
 
@@ -66,6 +69,7 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         gust_list = daily.get("wind_gusts_10m_max") or [0.0]
         prec = float(prec_list[0] or 0.0)
         gust = float(gust_list[0] or 0.0)
+        _WEATHER_CONDITIONS_CACHE[cache_k] = (prec, gust)
 
         if prec >= 5.0 or gust >= 45.0:
             res = (0.78, f"тяжёлая погода в г. {city} (осадки {prec:.1f} мм, порывы ветра {gust:.0f} км/ч) нивелирует разницу в технике паса")
@@ -77,6 +81,7 @@ def _fetch_open_meteo_factor(city_name, target_date_str=""):
         return res
     except Exception:
         _WEATHER_CACHE[cache_k] = (1.0, "")
+        _WEATHER_CONDITIONS_CACHE[cache_k] = (0.0, 0.0)
         return 1.0, ""
 
 def _extract_squad_set(df_match):
@@ -1055,6 +1060,7 @@ def analyze_team_steps(items_list, w):
         "steps": step_records,
         "power": round(float(total_power), 2),
         "ctrl_index": round(float(ctrl_index), 2),
+        "eff_xt_w": round(float(eff_xt_w), 2),
         "xt_bal": xt_bal,
         "leak_w": round(float(leak_w), 2),
         "gf_w": round(float(gf_w), 2),
@@ -1098,7 +1104,7 @@ def _compute_mirror_flank_breach(prof_atk, prof_def):
         return round(min(right_gap * 45.0, 2.8), 2), "правый фланг атаки против ослабленной левой бровки соперника"
     return 0.0, ""
 
-def _compute_style_clash_bonus(prof_a, prof_b, w_mult):
+def _compute_style_clash_bonus(prof_a, prof_b, w_mult, heavy_weather=False):
     """Нелинейное зацепление 'Фишка А x Фишка Б' (камень - ножницы - бумага) и зеркальный пробой зон."""
     fa = prof_a["feature_pack"]
     fb = prof_b["feature_pack"]
@@ -1107,6 +1113,19 @@ def _compute_style_clash_bonus(prof_a, prof_b, w_mult):
 
     f_a = fa["f_final"]
     f_b = fb["f_final"]
+    attack_mult_a = 1.0
+    attack_mult_b = 1.0
+    if heavy_weather:
+        if ra == "M2":
+            attack_mult_a *= 0.80
+        if rb == "M2":
+            attack_mult_b *= 0.80
+    if ra == "M5" and (not fa["bridge_alive"] or ga < -0.05):
+        attack_mult_a *= 0.80
+    if rb == "M5" and (not fb["bridge_alive"] or gb < -0.05):
+        attack_mult_b *= 0.80
+    f_a *= attack_mult_a
+    f_b *= attack_mult_b
     late_gd_a = sum(
         step["gf"] - step["ga"]
         for step in prof_a.get("steps", [])[-2:]
@@ -1167,21 +1186,15 @@ def _compute_style_clash_bonus(prof_a, prof_b, w_mult):
         if note_b:
             clash_reasons_b.append(f"продавливает {note_b}")
 
-    same_style_clinch = (
-        abs(late_gd_a - late_gd_b) <= 2 and
-        fa["bridge_alive"] == fb["bridge_alive"] and
-        (
-            (ra == rb and 0.22 >= abs(f_a - f_b) and 0.25 >= abs(ga - gb)) or
-            (ra == "M4" and rb == "M4" and fa["bridge_alive"] and fb["bridge_alive"])
-        )
-    )
-
     feat_diff = (f_a - f_b) * 5.2 + (clash_a - clash_b) + momentum_shift
     return {
         "feat_diff": round(float(feat_diff), 2),
         "f_a": round(f_a, 3),
         "f_b": round(f_b, 3),
-        "same_style_clinch": same_style_clinch,
+        "clash_a": round(float(clash_a), 3),
+        "clash_b": round(float(clash_b), 3),
+        "attack_mult_a": round(float(attack_mult_a), 3),
+        "attack_mult_b": round(float(attack_mult_b), 3),
         "reasons_a": clash_reasons_a,
         "reasons_b": clash_reasons_b,
     }
@@ -1289,34 +1302,72 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     else:
         w_mult, weather_note = _fetch_open_meteo_factor(city_name, match_date)
 
-    # Чистое нелинейное столкновение фишек, графа игроков и зеркальных зон 6x4 (без линейного base_diff)
-    clash_info = _compute_style_clash_bonus(prof_a, prof_b, w_mult)
-    net = round(float(clash_info["feat_diff"]), 2)
+    weather_key = f"{city_name.lower()}_{str(match_date).strip()}"
+    if up_ctx.get("weather_factor") is not None and str(up_ctx.get("city", "")).strip().lower() == city_name.strip().lower():
+        rain_mm = float(up_ctx.get("rain_mm", up_ctx.get("precip_mm", 0.0)) or 0.0)
+        wind_kmh = float(up_ctx.get("wind_kmh", 0.0) or 0.0)
+    else:
+        rain_mm, wind_kmh = _WEATHER_CONDITIONS_CACHE.get(weather_key, (0.0, 0.0))
+    heavy_weather = rain_mm >= 8.0 or wind_kmh >= 45.0
 
-    if prof_a["high_line_vuln"] and not prof_b["high_line_vuln"] and not prof_b["is_panic"] and w["bus_line"] >= ln_b:
-        sig = f"Фаворит: {tb} (Х2) — контратака против высокой линии | {tot_h}"
-        cmt = _build_human_summary(tb, ta, prof_b, prof_a, "trap", clash_info, False, weather_note)
-    elif prof_b["high_line_vuln"] and not prof_a["high_line_vuln"] and not prof_a["is_panic"] and w["bus_line"] >= ln_a:
-        sig = f"Фаворит: {ta} (1Х) — контратака против высокой линии | {tot_h}"
-        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "trap", clash_info, True, weather_note)
-    elif (clash_info["same_style_clinch"] and 1.8 >= abs(net)) or (
-        1.65 >= abs(net) and 0.35 >= abs(xt_a - xt_b) and not (prof_a["is_spring"] ^ prof_b["is_spring"])
-    ):
+    clash_info = _compute_style_clash_bonus(prof_a, prof_b, w_mult, heavy_weather)
+    atk_a = max(0.0, float(prof_a.get("eff_xt_w", prof_a.get("xt_bal", 0.0))))
+    atk_b = max(0.0, float(prof_b.get("eff_xt_w", prof_b.get("xt_bal", 0.0))))
+    lambda_a = (
+        (0.50 + 0.46 * atk_a) *
+        float(prof_a["feature_pack"]["eta_human"]) *
+        clash_info["attack_mult_a"] +
+        0.30 * (float(prof_b.get("leak_w", 1.15)) - 1.0) +
+        0.07 * (clash_info["clash_a"] - clash_info["clash_b"]) +
+        0.18
+    )
+    lambda_b = (
+        (0.50 + 0.46 * atk_b) *
+        float(prof_b["feature_pack"]["eta_human"]) *
+        clash_info["attack_mult_b"] +
+        0.30 * (float(prof_a.get("leak_w", 1.15)) - 1.0) +
+        0.07 * (clash_info["clash_b"] - clash_info["clash_a"])
+    )
+    if heavy_weather:
+        if not prof_a["feature_pack"]["bridge_alive"]:
+            lambda_b += 0.15
+        if not prof_b["feature_pack"]["bridge_alive"]:
+            lambda_a += 0.15
+    lambda_a = float(np.clip(lambda_a, 0.35, 3.20))
+    lambda_b = float(np.clip(lambda_b, 0.35, 3.20))
+
+    poisson_a = [
+        (lambda_a ** goals) * math.exp(-lambda_a) / math.factorial(goals)
+        for goals in range(7)
+    ]
+    poisson_b = [
+        (lambda_b ** goals) * math.exp(-lambda_b) / math.factorial(goals)
+        for goals in range(7)
+    ]
+    p1 = sum(poisson_a[i] * poisson_b[j] for i in range(7) for j in range(7) if i > j)
+    px = sum(poisson_a[i] * poisson_b[i] for i in range(7))
+    p2 = sum(poisson_a[i] * poisson_b[j] for i in range(7) for j in range(7) if i < j)
+    net = round(lambda_a - lambda_b, 2)
+
+    if px >= max(p1, p2) or (abs(lambda_a - lambda_b) <= 0.18 and lambda_a + lambda_b <= 2.15):
         sig = f"НИЧЬЯ (Х) — равное противостояние | {tot_h}"
         cmt = _build_human_summary(ta, tb, prof_a, prof_b, "draw", clash_info, True, weather_note)
-    elif net > 0:
-        caution = "1Х" if (prof_a["fatigued"] or 1.0 > w_mult or -8.0 > tr_a or not prof_a["feature_pack"]["bridge_alive"]) else "П1 / 1Х"
-        sig = f"Фаворит: {ta} ({caution}) | {tot_h}"
+    elif p1 > p2:
+        outcome = "П1" if p1 > 0.52 else "1Х"
+        sig = f"Фаворит: {ta} ({outcome}; P={p1:.1%}) | {tot_h}"
         cmt = _build_human_summary(ta, tb, prof_a, prof_b, "fav", clash_info, True, weather_note)
     else:
-        caution = "Х2" if (prof_b["fatigued"] or 1.0 > w_mult or -8.0 > tr_b or not prof_b["feature_pack"]["bridge_alive"]) else "П2 / Х2"
-        sig = f"Фаворит: {tb} ({caution}) | {tot_h}"
+        outcome = "П2" if p2 > 0.52 else "Х2"
+        sig = f"Фаворит: {tb} ({outcome}; P={p2:.1%}) | {tot_h}"
         cmt = _build_human_summary(tb, ta, prof_b, prof_a, "fav", clash_info, False, weather_note)
 
     return {
         "diff": net,
         "sig": sig,
         "comment": cmt,
+        "probabilities": {"П1": p1, "Х": px, "П2": p2},
+        "lambda_a": lambda_a,
+        "lambda_b": lambda_b,
         "steps_detail": " || ".join(step_lines),
         "az_a": az_a, "az_b": az_b, "bx_a": bx_a, "bx_b": bx_b,
         "xt_a": xt_a, "xt_b": xt_b, "ln_a": ln_a, "ln_b": ln_b,
