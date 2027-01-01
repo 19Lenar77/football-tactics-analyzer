@@ -355,16 +355,18 @@ def _pretty_player_label(p_key):
 
 
 def _parse_player_key_parts(p_key):
-    """Разбирает канонический ключ на (база_фамилия_инициал, номер, позиция, год_рождения)."""
+    """Разбирает канонический ключ на (фамилия, инициал, номер, позиция, год_рождения)."""
     parts = [t for t in str(p_key or "").strip().lower().split("_") if t]
     if not parts:
-        return "", "", "", ""
+        return "", "", "", "", ""
     idx = 1
     if len(parts) >= 2 and len(parts[1]) == 1 and parts[1].isalpha():
-        base_name = f"{parts[0]}_{parts[1]}"
+        surname = parts[0]
+        initial = parts[1]
         idx = 2
     else:
-        base_name = parts[0]
+        surname = parts[0]
+        initial = ""
     jersey = ""
     pos = ""
     byear = ""
@@ -376,7 +378,7 @@ def _parse_player_key_parts(p_key):
                 jersey = tok
         elif tok.isalpha() and 2 <= len(tok) <= 3 and not pos:
             pos = tok
-    return base_name, jersey, pos, byear
+    return surname, initial, jersey, pos, byear
 
 
 def _match_player_keys(key_a, key_b):
@@ -385,10 +387,14 @@ def _match_player_keys(key_a, key_b):
         return False
     if key_a == key_b:
         return True
-    base_a, num_a, pos_a, yr_a = _parse_player_key_parts(key_a)
-    base_b, num_b, pos_b, yr_b = _parse_player_key_parts(key_b)
-    if not base_a or base_a != base_b:
+    sur_a, init_a, num_a, pos_a, yr_a = _parse_player_key_parts(key_a)
+    sur_b, init_b, num_b, pos_b, yr_b = _parse_player_key_parts(key_b)
+    if not sur_a or sur_a != sur_b:
         return False
+    if init_a and init_b and init_a != init_b:
+        return False
+    if not init_a or not init_b:
+        return bool((yr_a and yr_b and yr_a == yr_b) or (num_a and num_b and num_a == num_b))
     if yr_a and yr_b and yr_a == yr_b:
         return True
     if num_a and num_b and num_a == num_b:
@@ -619,78 +625,6 @@ def _build_squad_interaction_graph(seq_steps):
 
 
 
-def _compute_step_levers(df_match, raw_info, eff_xt, h_val, spread_val, gf, ga, p_stats):
-    """Вычисляет 5 ортогональных тактических фишек (M1..M5) в единой нормированной шкале."""
-    poss = float(raw_info.get("poss", 50.0))
-    pps = float(raw_info.get("passes_per_shot", 40.0))
-    line = float(raw_info.get("avg_x", 52.5))
-    box = float(raw_info.get("box_pct", 5.0))
-    flank_pct = float(raw_info.get("flank_att_pct", 20.0))
-
-    # M1: Кинжальный вертикальный удар
-    vert_eff = float(np.clip((44.0 - pps) / 24.0, 0.0, 1.5))
-    counter_boost = 1.25 if 47.0 > poss else (0.95 if 54.0 > poss else 0.55)
-    m1 = float(np.clip((eff_xt / 3.4) * (0.50 + 0.55 * vert_eff) * counter_boost, 0.0, 1.65))
-
-    # M2: Позиционное удушение (среднее геометрическое 4 факторов без арифметического занижения)
-    ctrl_f = float(np.clip((poss - 44.0) / 15.0, 0.0, 1.65))
-    if ctrl_f <= 0.05:
-        m2 = 0.0
-    else:
-        line_f = float(np.clip((line - 47.5) / 7.5, 0.25, 1.55))
-        struct_f = float(np.clip((0.92 - h_val) / 0.18, 0.35, 1.45))
-        box_f = float(np.clip(box / 4.8, 0.30, 1.55))
-        geom_mean = (ctrl_f * line_f * struct_f * box_f) ** 0.25
-        m2 = float(np.clip(geom_mean * 1.15, 0.0, 1.65))
-
-    # M3: Асимметричный фланговый перегруз (без искусственного пола 0.15 при слабых флангах)
-    dominant_flank = "center"
-    if df_match is not None and len(df_match) > 0 and "field_x" in df_match.columns and "field_y" in df_match.columns:
-        p_df = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
-        xs = pd.to_numeric(p_df["field_x"], errors="coerce").fillna(52.5).values
-        ys = pd.to_numeric(p_df["field_y"], errors="coerce").fillna(34.0).values
-        att_m = xs >= 65.0
-        if int(np.sum(att_m)) >= 5:
-            y_att = ys[att_m]
-            left_sh = float(np.mean(18.0 > y_att))
-            right_sh = float(np.mean(y_att > 50.0))
-            if left_sh > right_sh + 0.04:
-                dominant_flank = "left"
-            elif right_sh > left_sh + 0.04:
-                dominant_flank = "right"
-    flank_excess = float(np.clip((flank_pct - 21.0) / 13.0, 0.0, 1.55))
-    m3 = float(np.clip(flank_excess * (0.75 + 0.25 * (eff_xt / 3.2)), 0.0, 1.55))
-
-    # M4: Железный монолит / Антихрупкость
-    compact_f = float(np.clip((41.0 - spread_val) / 10.5, 0.15, 1.6))
-    low_f = float(np.clip((55.0 - line) / 8.5, 0.25, 1.55))
-    clean_f = 1.40 if (ga == 0) else (1.12 if ga == 1 else (0.55 if ga >= 2 else 0.98))
-    m4 = float(np.clip((0.50 + 0.65 * compact_f) * low_f * clean_f, 0.0, 1.60))
-
-    # M5: Гравитация лидера (концентрация личной остроты I_player по реальным player_key)
-    if p_stats and len(p_stats) >= 5:
-        sharps = np.array([v.get("sharpness", v["xt_sum"]) for v in p_stats.values()], dtype=float)
-        tot_sh = float(np.sum(sharps))
-        if tot_sh > 0:
-            shares = np.sort(sharps / tot_sh)[::-1]
-            top2_share = float(np.sum(shares[:2]))
-            hhi = float(np.sum(shares ** 2))
-            m5 = float(np.clip((top2_share - 0.20) / 0.22, 0.0, 1.6)) * (0.75 + 2.4 * hhi) * (eff_xt / 3.0)
-            m5 = float(np.clip(m5, 0.0, 1.65))
-        else:
-            m5 = 0.0
-    else:
-        m5 = 0.0
-
-    return {
-        "M1": round(float(m1), 4),
-        "M2": round(float(m2), 4),
-        "M3": round(float(m3), 4),
-        "M4": round(float(m4), 4),
-        "M5": round(float(m5), 4),
-        "dominant_flank": dominant_flank,
-    }
-
 def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spread_late, eff_xt_w):
     """Определяет главную фишку команды r*, тренд gamma и нелинейный множитель состава eta_human."""
     n = len(step_records)
@@ -787,8 +721,8 @@ def _select_main_feature_and_human_factor(step_records, w_steps, graph_info, spr
         eta_human *= 1.14
         human_notes.append("продуктивная свежая кровь усилила игровой ритм")
 
-    if spread_late > 63.5:
-        spread_pen = float(np.exp(-0.035 * (spread_late - 63.5)))
+    if spread_late > 72.5:
+        spread_pen = float(np.exp(-0.045 * (spread_late - 72.5)))
         eta_human *= spread_pen
         human_notes.append(f"растянутые линии ({spread_late:.1f}м) ослабили командную связность")
 
@@ -1173,6 +1107,21 @@ def _compute_style_clash_bonus(prof_a, prof_b, w_mult):
 
     f_a = fa["f_final"]
     f_b = fb["f_final"]
+    late_gd_a = sum(
+        step["gf"] - step["ga"]
+        for step in prof_a.get("steps", [])[-2:]
+        if step.get("gf", -1) >= 0 and step.get("ga", -1) >= 0
+    )
+    late_gd_b = sum(
+        step["gf"] - step["ga"]
+        for step in prof_b.get("steps", [])[-2:]
+        if step.get("gf", -1) >= 0 and step.get("ga", -1) >= 0
+    )
+    momentum_shift = float(np.clip(
+        (late_gd_a - late_gd_b) * 0.42 + (ga - gb) * 2.4,
+        -2.6,
+        2.6,
+    ))
 
     if 1.0 > w_mult:
         pen_w = 1.0 - w_mult
@@ -1219,11 +1168,15 @@ def _compute_style_clash_bonus(prof_a, prof_b, w_mult):
             clash_reasons_b.append(f"продавливает {note_b}")
 
     same_style_clinch = (
-        (ra == rb and 0.22 >= abs(f_a - f_b) and 0.25 >= abs(ga - gb)) or
-        (ra == "M4" and rb == "M4" and fa["bridge_alive"] and fb["bridge_alive"])
+        abs(late_gd_a - late_gd_b) <= 2 and
+        fa["bridge_alive"] == fb["bridge_alive"] and
+        (
+            (ra == rb and 0.22 >= abs(f_a - f_b) and 0.25 >= abs(ga - gb)) or
+            (ra == "M4" and rb == "M4" and fa["bridge_alive"] and fb["bridge_alive"])
+        )
     )
 
-    feat_diff = (f_a - f_b) * 5.2 + (clash_a - clash_b)
+    feat_diff = (f_a - f_b) * 5.2 + (clash_a - clash_b) + momentum_shift
     return {
         "feat_diff": round(float(feat_diff), 2),
         "f_a": round(f_a, 3),
@@ -1491,6 +1444,7 @@ def run_local_autonomous_matchup(matches_list, upcoming_match=None, city_name=""
         "Рекомендация модели": res["sig"],
         "Комментарий (почему так)": res["comment"],
         "up_ctx": up_ctx,
+        "loaded_dfs": loaded_dfs,
     }
     return ui_summary, hist_df, fetch_logs
 

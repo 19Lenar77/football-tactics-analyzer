@@ -1548,6 +1548,17 @@ class FootballTacticsApp:
             }
         return matches, up_info, "", ""
 
+    def _apply_loaded_dfs_to_ui(self, loaded_dfs):
+        if not isinstance(loaded_dfs, dict):
+            return
+        for block in [self.main_block, *self.cand_blocks]:
+            for match_idx, match in enumerate(block.matches_data, start=1):
+                df_m = loaded_dfs.get(f"{block.slot_id}_{match_idx}")
+                if df_m is not None:
+                    match["df"] = df_m
+                    match["sig"] = build_match_signature(df_m)
+            block._render_matches()
+
     def on_clear_local_cache(self):
         from api_fetcher import clear_all_cache
 
@@ -1591,6 +1602,7 @@ class FootballTacticsApp:
                     self.btn_calc_forecast.config(state=tk.NORMAL)
                     self.status_var.set(f"Готово: {row_dict['Рекомендация модели']}")
                     self.upcoming_context = row_dict.get("up_ctx") or {}
+                    self._apply_loaded_dfs_to_ui(row_dict.get("loaded_dfs"))
                     self.open_self_learning()
                     messagebox.showinfo(
                         "Прогноз готов",
