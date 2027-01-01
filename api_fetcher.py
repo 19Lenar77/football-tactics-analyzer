@@ -98,6 +98,7 @@ def _load_team_matches_cache():
 
 TEAM_MATCHES_CACHE = _load_team_matches_cache()
 WEATHER_DAY_CACHE = {}
+FOTMOB_DAY_CACHE = {}
 _LAST_API2_TS = 0.0
 _LAST_RAW_RESPONSE = None
 
@@ -266,6 +267,7 @@ def clear_all_cache():
                 removed += 1
     TEAM_ID_CACHE.clear()
     TEAM_MATCHES_CACHE.clear()
+    FOTMOB_DAY_CACHE.clear()
     WEATHER_DAY_CACHE.clear()
     API_1_EXHAUSTED = False
     API_2_EXHAUSTED = False
@@ -1218,6 +1220,261 @@ def _freelive_stats(payload, is_home):
     return result
 
 
+FOTMOB_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+    "Referer": "https://fotmob.com",
+}
+
+
+def _fotmob_team_matches(raw_name, expected_name):
+    actual = get_core_words(resolve_team_name(raw_name))
+    expected = get_core_words(resolve_team_name(expected_name))
+    return bool(actual and expected and all(word in actual for word in expected))
+
+
+def _fotmob_match_data(payload):
+    candidates = []
+
+    def visit(node):
+        if isinstance(node, dict):
+            content = node.get("content")
+            if isinstance(content, dict) and (
+                "stats" in content or "lineup" in content
+            ):
+                candidates.append(node)
+            for value in node.values():
+                if isinstance(value, (dict, list)):
+                    visit(value)
+        elif isinstance(node, list):
+            for value in node:
+                if isinstance(value, (dict, list)):
+                    visit(value)
+
+    visit(payload)
+    return candidates[0] if candidates else None
+
+
+def _fotmob_score_value(value):
+    if isinstance(value, dict):
+        value = value.get("score", value.get("current"))
+    try:
+        return int(value) if value is not None and str(value).strip().isdigit() else -1
+    except (TypeError, ValueError):
+        return -1
+
+
+def _fotmob_score(payload, is_home):
+    general = payload.get("general", {}) if isinstance(payload, dict) else {}
+    header = general.get("header", {}) if isinstance(general, dict) else {}
+    if not isinstance(header, dict) or not header.get("teams"):
+        header = payload.get("header", {}) if isinstance(payload, dict) else {}
+    teams = header.get("teams", []) if isinstance(header, dict) else []
+    if isinstance(teams, list) and len(teams) >= 2:
+        home_score = _fotmob_score_value(teams[0])
+        away_score = _fotmob_score_value(teams[1])
+    elif isinstance(teams, dict):
+        home_score = _fotmob_score_value(teams.get("home"))
+        away_score = _fotmob_score_value(teams.get("away"))
+    else:
+        return -1, -1
+    return (home_score, away_score) if is_home else (away_score, home_score)
+
+
+def _fotmob_position(value):
+    if isinstance(value, dict):
+        value = value.get("name", value.get("value", value.get("id")))
+    if value is None:
+        return "CM"
+    text = str(value).strip().upper()
+    if text.isdigit():
+        code = int(text)
+        if code == 0:
+            return "GK"
+        if 10 <= code <= 19:
+            return {11: "LB", 12: "RB"}.get(code, "CB")
+        if 20 <= code <= 29:
+            return {21: "LM", 22: "RM"}.get(code, "CM")
+        if 30 <= code <= 39:
+            return {31: "LW", 32: "RW"}.get(code, "ST")
+        return "CM"
+    return POS_MAP.get(text, text)
+
+
+def _fotmob_starters(lineup, side):
+    if not isinstance(lineup, (dict, list)):
+        return []
+    side_data = None
+    if isinstance(lineup, list):
+        if len(lineup) > (0 if side == "home" else 1):
+            side_data = lineup[0 if side == "home" else 1]
+    else:
+        for key in (side, f"{side}Team"):
+            if isinstance(lineup.get(key), (dict, list)):
+                side_data = lineup[key]
+                break
+        if side_data is None and isinstance(lineup.get("lineups"), list):
+            teams = lineup["lineups"]
+            if len(teams) > (0 if side == "home" else 1):
+                side_data = teams[0 if side == "home" else 1]
+    starters = side_data.get("starters", []) if isinstance(side_data, dict) else []
+    if not isinstance(starters, list):
+        return []
+
+    players = []
+    for item in starters:
+        if not isinstance(item, dict):
+            continue
+        player_data = item.get("player") if isinstance(item.get("player"), dict) else item
+        performance = item.get("performance") or player_data.get("performance") or {}
+        if not isinstance(performance, dict):
+            performance = {}
+        raw_position = next(
+            (
+                source.get(key)
+                for source in (item, player_data)
+                for key in ("position", "role", "usualPlayingPositionId")
+                if source.get(key) is not None
+            ),
+            None,
+        )
+        rating = performance.get("rating", item.get("rating", player_data.get("rating")))
+        statistics = {}
+        if rating is not None:
+            statistics["rating"] = rating
+        players.append({
+            "player": {
+                "id": player_data.get("id", item.get("id")),
+                "name": player_data.get("name", item.get("name")),
+                "shirtNumber": player_data.get(
+                    "shirtNumber", item.get("shirtNumber", item.get("number"))
+                ),
+            },
+            "position": _fotmob_position(raw_position),
+            "statistics": statistics,
+        })
+    return players
+
+
+def _fotmob_load_html_match(page_url):
+    path = str(page_url or "").strip()
+    if not path:
+        return None
+    url = path if path.startswith(("https://", "http://")) else "https://www.fotmob.com" + (
+        path if path.startswith("/") else "/" + path
+    )
+    response = requests.get(url, headers=FOTMOB_HEADERS, timeout=12)
+    if response.status_code != 200:
+        return None
+    match = re.search(
+        r'<script\b[^>]*\bid=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script\s*>',
+        response.text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        return None
+    try:
+        return _fotmob_match_data(json.loads(match.group(1)))
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_level_fotmob(team, opponent, exact_date):
+    try:
+        target_dt = datetime.strptime(exact_date.strip(), "%d.%m.%Y").date()
+    except (AttributeError, TypeError, ValueError):
+        return None, exact_date, "Некорректная дата для FotMob"
+
+    try:
+        for day in (target_dt, target_dt - timedelta(days=1), target_dt + timedelta(days=1)):
+            day_key = day.isoformat()
+            if day_key not in FOTMOB_DAY_CACHE:
+                try:
+                    response = requests.get(
+                        "https://www.fotmob.com/api/matches",
+                        headers=FOTMOB_HEADERS,
+                        params={"date": day.strftime("%Y%m%d")},
+                        timeout=12,
+                    )
+                except Exception:
+                    continue
+                if response.status_code != 200:
+                    continue
+                try:
+                    FOTMOB_DAY_CACHE[day_key] = response.json()
+                except (TypeError, ValueError):
+                    continue
+            day_payload = FOTMOB_DAY_CACHE[day_key]
+            match_candidates = []
+            for league in day_payload.get("leagues", []) if isinstance(day_payload, dict) else []:
+                if not isinstance(league, dict):
+                    continue
+                for match in league.get("matches", []) or []:
+                    if not isinstance(match, dict):
+                        continue
+                    home = match.get("home", {}) or {}
+                    away = match.get("away", {}) or {}
+                    home_name = home.get("name", "") if isinstance(home, dict) else str(home)
+                    away_name = away.get("name", "") if isinstance(away, dict) else str(away)
+                    if _fotmob_team_matches(home_name, team) and _fotmob_team_matches(away_name, opponent):
+                        match_candidates.append((match, True))
+                    elif _fotmob_team_matches(away_name, team) and _fotmob_team_matches(home_name, opponent):
+                        match_candidates.append((match, False))
+
+            for match, is_home in match_candidates:
+                mid = match.get("id", match.get("matchId"))
+                if mid is None:
+                    continue
+                try:
+                    match_seed = int(mid)
+                except (TypeError, ValueError):
+                    continue
+                detail_payload = None
+                try:
+                    detail_response = requests.get(
+                        "https://www.fotmob.com/api/matchDetails",
+                        headers=FOTMOB_HEADERS,
+                        params={"matchId": mid},
+                        timeout=12,
+                    )
+                    if detail_response.status_code == 200:
+                        try:
+                            detail_payload = detail_response.json()
+                        except (TypeError, ValueError):
+                            pass
+                except Exception:
+                    pass
+
+                match_data = _fotmob_match_data(detail_payload) if detail_payload else None
+                if match_data is None:
+                    page_url = match.get("pageUrl") or f"/matches/{mid}"
+                    try:
+                        match_data = _fotmob_load_html_match(page_url)
+                    except Exception:
+                        match_data = None
+                if match_data is None:
+                    continue
+
+                content = match_data.get("content", {})
+                if not isinstance(content, dict):
+                    content = {}
+                stats = _freelive_stats(content.get("stats", {}), is_home)
+                players = _fotmob_starters(content.get("lineup", {}), "home" if is_home else "away")
+                gf_val, ga_val = _fotmob_score(match_data, is_home)
+                if stats["shots"] <= 0 and stats["passes"] <= 0 and len(players) < 8:
+                    continue
+
+                df = build_full_pitch_df(
+                    team, exact_date, match_seed, stats["poss"], stats["shots"],
+                    stats["passes"], stats["crosses"], players, gf_val, ga_val,
+                    is_match_lineup=bool(players),
+                )
+                return df, exact_date, "API 2 (FotMob)"
+    except Exception as error:
+        return None, exact_date, f"Ошибка API 2 (FotMob): {error}"
+    return None, exact_date, f"Матч {team} vs {opponent} от {exact_date} не найден в FotMob"
+
+
 def _freelive_lineup(payload, side):
     response = payload.get("response", payload) if isinstance(payload, dict) else {}
     if isinstance(response, dict) and isinstance(response.get("data"), (dict, list)):
@@ -1853,7 +2110,7 @@ def attach_past_weather(df_match, m_url, m_team, m_date):
     return df_match
 
 def fetch_all_matches_for_gui(matches_list, upcoming_match=None, progress_cb=None):
-    """Локальный сбор матчей (кэш -> Sofascore -> Free Live -> API-Sports -> API 2) + погода."""
+    """Локальный сбор матчей (кэш -> Sofascore -> FotMob -> API Football186) + погода."""
     global _LAST_RAW_RESPONSE
     cleanup_match_cache(max_age_days=75, max_total_mb=50.0)
     upcoming_ctx = extract_upcoming_context(upcoming_match or {})
@@ -1882,11 +2139,11 @@ def fetch_all_matches_for_gui(matches_list, upcoming_match=None, progress_cb=Non
         else:
             df_res, _, status_msg = fetch_level_1_sofascore(m["team"], m["opponent"], f_date)
             if df_res is None or len(df_res) < 10:
-                df_res, _, status_msg = fetch_level_freelive(m["team"], m["opponent"], f_date)
-            if df_res is None or len(df_res) < 10:
-                df_res, _, status_msg = fetch_level_apisports(m["team"], m["opponent"], f_date)
+                df_res, _, status_msg = fetch_level_fotmob(m["team"], m["opponent"], f_date)
             if df_res is None or len(df_res) < 10:
                 df_res, _, status_msg = fetch_level_2_apifootball186(m["team"], m["opponent"], f_date)
+                if df_res is not None and len(df_res) >= 10:
+                    status_msg = "API 3 (API Football186)"
 
         if df_res is not None and len(df_res) >= 10:
             df_res = attach_past_weather(df_res, m.get("url", ""), m["team"], f_date)
