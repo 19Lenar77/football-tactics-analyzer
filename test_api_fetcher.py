@@ -1,0 +1,216 @@
+import unittest
+from unittest.mock import patch
+
+import api_fetcher
+
+
+class FakeResponse:
+    def __init__(self, payload, url):
+        self.payload = payload
+        self.url = url
+        self.status_code = 200
+        self.content = b"{}"
+        self.text = ""
+
+    def json(self):
+        return self.payload
+
+
+class ESPNFetcherTests(unittest.TestCase):
+    def test_fetches_real_stats_and_starting_lineup(self):
+        scoreboard = {
+            "events": [{
+                "id": "12345",
+                "date": "2026-12-16T19:00Z",
+                "status": {"type": {"completed": True, "state": "post"}},
+                "competitions": [{
+                    "competitors": [
+                        {
+                            "homeAway": "home",
+                            "team": {"id": "1", "displayName": "Arsenal"},
+                        },
+                        {
+                            "homeAway": "away",
+                            "team": {"id": "2", "displayName": "Liverpool"},
+                        },
+                    ],
+                }],
+            }],
+        }
+        summary = {
+            "header": {
+                "competitions": [{
+                    "competitors": [
+                        {
+                            "homeAway": "home",
+                            "score": "2",
+                            "team": {"id": "1", "displayName": "Arsenal"},
+                        },
+                        {
+                            "homeAway": "away",
+                            "score": "1",
+                            "team": {"id": "2", "displayName": "Liverpool"},
+                        },
+                    ],
+                }],
+            },
+            "boxscore": {
+                "teams": [{
+                    "team": {"id": "1", "displayName": "Arsenal"},
+                    "statistics": [
+                        {"name": "possessionPct", "displayValue": "61%"},
+                        {"name": "totalShots", "displayValue": "14"},
+                        {"name": "totalPasses", "displayValue": "520"},
+                        {"name": "wonCorners", "displayValue": "7"},
+                    ],
+                }],
+            },
+            "rosters": [{
+                "team": {"id": "1", "displayName": "Arsenal"},
+                "homeAway": "home",
+                "roster": [
+                    {
+                        "starter": True,
+                        "athlete": {
+                            "id": str(index),
+                            "displayName": f"Player {index}",
+                            "jersey": str(index),
+                            "position": {"abbreviation": "GK" if index == 1 else "D"},
+                        },
+                        "stats": [{"name": "totalShots", "displayValue": "1"}],
+                    }
+                    for index in range(1, 9)
+                ],
+            }],
+        }
+
+        def fake_get(url, params=None, timeout=None):
+            payload = summary if url.endswith("/summary") else scoreboard
+            return FakeResponse(payload, url)
+
+        cache_before = dict(api_fetcher.ESPN_DAY_CACHE)
+        try:
+            api_fetcher.ESPN_DAY_CACHE.clear()
+            with patch.object(api_fetcher.requests, "get", side_effect=fake_get) as get:
+                frame, match_date, source = api_fetcher.fetch_level_espn(
+                    "Arsenal", "Liverpool", "16.12.2026"
+                )
+            self.assertEqual(source, "API 2 (ESPN)")
+            self.assertEqual(match_date, "16.12.2026")
+            self.assertEqual(int(frame["goals_for"].iloc[0]), 2)
+            self.assertEqual(int(frame["goals_against"].iloc[0]), 1)
+            self.assertEqual(float(frame["possession"].iloc[0]), 61.0)
+            self.assertEqual(float(frame["passes"].iloc[0]), 520.0)
+            self.assertEqual(int(frame["is_match_lineup"].iloc[0]), 1)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_args_list[0].kwargs["params"]["dates"], "20261216")
+            self.assertEqual(get.call_args_list[1].kwargs["params"]["event"], "12345")
+        finally:
+            api_fetcher.ESPN_DAY_CACHE.clear()
+            api_fetcher.ESPN_DAY_CACHE.update(cache_before)
+
+    def test_empty_raw_response_does_not_replace_diagnostic(self):
+        previous = api_fetcher._LAST_RAW_RESPONSE
+        try:
+            api_fetcher._LAST_RAW_RESPONSE = {
+                "url": "https://example.test/last",
+                "status_code": 500,
+                "body": {"error": "server error"},
+            }
+            api_fetcher._record_raw_error("https://example.test/empty", {})
+            self.assertEqual(
+                api_fetcher._LAST_RAW_RESPONSE["url"],
+                "https://example.test/last",
+            )
+        finally:
+            api_fetcher._LAST_RAW_RESPONSE = previous
+
+    def test_api_football_rejects_score_only_match(self):
+        responses = {
+            "/teams": {
+                "response": {
+                    "items": [{"tid": "1", "tname": "Arsenal", "fullname": "Arsenal"}],
+                },
+            },
+            "/team/1/matches": {
+                "response": {
+                    "items": [{
+                        "mid": "12345",
+                        "status": "2",
+                        "datestart": "2026-12-16",
+                        "teams": {
+                            "home": {"tid": "1", "name": "Arsenal"},
+                            "away": {"tid": "2", "name": "Liverpool"},
+                        },
+                        "result": {"home": "4", "away": "0"},
+                    }],
+                },
+            },
+            "/matches/12345/statistics": {"response": {"items": []}},
+            "/matches/12345/lineups": {"response": {"lineups": []}},
+        }
+
+        def fake_get(url, *args, **kwargs):
+            payload = next(
+                (value for path, value in responses.items() if path in url), {}
+            )
+            return FakeResponse(payload, url)
+
+        old_team_ids = dict(api_fetcher.TEAM_ID_CACHE)
+        old_matches = dict(api_fetcher.TEAM_MATCHES_CACHE)
+        try:
+            api_fetcher.TEAM_ID_CACHE.clear()
+            api_fetcher.TEAM_MATCHES_CACHE.clear()
+            with (
+                patch.object(api_fetcher, "_get_api2", side_effect=fake_get),
+                patch.object(api_fetcher, "_save_json_dict"),
+                patch.object(api_fetcher, "_save_team_matches_cache"),
+            ):
+                frame, _, _ = api_fetcher.fetch_level_2_apifootball186(
+                    "Arsenal", "Liverpool", "16.12.2026"
+                )
+            self.assertIsNone(frame)
+        finally:
+            api_fetcher.TEAM_ID_CACHE.clear()
+            api_fetcher.TEAM_ID_CACHE.update(old_team_ids)
+            api_fetcher.TEAM_MATCHES_CACHE.clear()
+            api_fetcher.TEAM_MATCHES_CACHE.update(old_matches)
+
+    def test_unreadable_local_cache_falls_through_all_api_levels(self):
+        calls = []
+
+        def no_match(level):
+            calls.append(level)
+            return None, "16.12.2026", f"{level} unavailable"
+
+        with (
+            patch.object(api_fetcher, "cleanup_match_cache"),
+            patch.object(api_fetcher, "extract_upcoming_context", return_value={}),
+            patch.object(api_fetcher, "find_in_cache", return_value="broken.csv"),
+            patch.object(api_fetcher.pd, "read_csv", side_effect=ValueError("bad csv")),
+            patch.object(
+                api_fetcher, "fetch_level_1_sofascore",
+                side_effect=lambda *_: no_match("sofascore"),
+            ),
+            patch.object(
+                api_fetcher, "fetch_level_espn",
+                side_effect=lambda *_: no_match("espn"),
+            ),
+            patch.object(
+                api_fetcher, "fetch_level_2_apifootball186",
+                side_effect=lambda *_: no_match("football186"),
+            ),
+            patch.object(api_fetcher, "_save_last_raw_error"),
+        ):
+            api_fetcher.fetch_all_matches_for_gui([{
+                "slot_id": "home",
+                "match_idx": 1,
+                "team": "Arsenal",
+                "opponent": "Liverpool",
+                "date": "16.12.2026",
+            }])
+        self.assertEqual(calls, ["sofascore", "espn", "football186"])
+
+
+if __name__ == "__main__":
+    unittest.main()
