@@ -78,13 +78,14 @@ _LAST_API2_TS = 0.0
 
 
 def _load_json_dict(path):
-    try:
-        if os.path.exists(path):
+    if os.path.exists(path):
+        try:
             with open(path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-                return d if isinstance(d, dict) else {}
-    except Exception:
-        pass
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
     return {}
 
 
@@ -143,25 +144,31 @@ def cleanup_match_cache(max_age_days=75, max_total_mb=50.0):
 
 
 def clear_all_cache():
-    """Полная ручная очистка локального кэша матчей и городов."""
+    """Удаляет матчевые и API-кэши, сохраняя справочник городов."""
     global API_1_EXHAUSTED, API_2_EXHAUSTED, API_3_EXHAUSTED, API_AS_EXHAUSTED
+    global CURRENT_KEY_IDX, CURRENT_AS_KEY_IDX, _LAST_API2_TS
     removed = 0
     if os.path.exists(CACHE_DIR):
         for fname in os.listdir(CACHE_DIR):
-            if fname.endswith(".csv") or fname in ("_team_cities.json", "_team_ids.json"):
+            if fname.endswith(".csv") or fname in (
+                "_team_ids.json", "_team_matches_cache.json", "_api_quota_lock.json"
+            ):
                 try:
                     os.remove(os.path.join(CACHE_DIR, fname))
                     removed += 1
                 except Exception:
                     pass
     TEAM_ID_CACHE.clear()
-    TEAM_CITY_CACHE.clear()
     TEAM_MATCHES_CACHE.clear()
     WEATHER_DAY_CACHE.clear()
+    FD_COMP_LOADED.clear()
     API_1_EXHAUSTED = False
     API_2_EXHAUSTED = False
     API_3_EXHAUSTED = False
     API_AS_EXHAUSTED = False
+    CURRENT_KEY_IDX = 0
+    CURRENT_AS_KEY_IDX = 0
+    _LAST_API2_TS = 0.0
     return removed
 POS_MAP = {
     "G": "GK", "GK": "GK", "GOALKEEPER": "GK",
