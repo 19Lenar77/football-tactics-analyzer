@@ -1598,10 +1598,18 @@ class FootballTacticsApp:
                 if self.main_block.matches_data else ""
             ).strip()
             main_name = normalize_name(main_team)
+            home_name = normalize_name(home_team)
             away_name = normalize_name(away_team)
-            candidate_name = (
-                home_team if main_name and away_name == main_name else away_team
-            )
+            if main_name and home_name == main_name:
+                candidate_name = away_team
+            elif main_name and away_name == main_name:
+                candidate_name = home_team
+            else:
+                messagebox.showwarning(
+                    "Не определена основная команда",
+                    "Команда основной серии не совпадает ни с одним участником 6-го матча.",
+                )
+                return
             target_name = normalize_name(candidate_name)
             candidate_block = next(
                 (

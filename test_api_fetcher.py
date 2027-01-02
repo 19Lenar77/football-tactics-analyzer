@@ -17,6 +17,141 @@ class FakeResponse:
 
 
 class ESPNFetcherTests(unittest.TestCase):
+    def test_world_team_aliases_and_root_matching(self):
+        for actual, expected in (
+            ("Hamburg", "Hamburger"),
+            ("1. FC Cologne", "1 Fc Koln"),
+            ("SE Palmeiras", "Palmeiras"),
+            ("SV Elversberg", "Elversberg"),
+            ("Yokohama F. Marinos", "Yokohama"),
+            ("Al-Hilal", "Al Hilal"),
+        ):
+            with self.subTest(actual=actual, expected=expected):
+                self.assertTrue(api_fetcher._espn_team_matches(actual, expected))
+        for raw, expected in (
+            ("Koln", "cologne"),
+            ("Nurnberg", "nuremberg"),
+            ("Munchen", "munich"),
+            ("Wien", "vienna"),
+            ("Praha", "prague"),
+            ("Moskva", "moscow"),
+            ("Kobenhavn", "copenhagen"),
+            ("Goteborg", "gothenburg"),
+            ("Beograd", "belgrade"),
+            ("Hamburger", "hamburg"),
+            ("B Monchengladbach", "borussia monchengladbach"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(api_fetcher.resolve_team_name(raw), expected)
+
+    def test_starters_without_explicit_flags_keep_first_eleven_and_skip_subs(self):
+        roster = [{
+            "team": {"id": "1", "displayName": "Arsenal"},
+            "homeAway": "home",
+            "roster": [
+                {
+                    "starter": False,
+                    "sub": "true" if index == 6 else "false",
+                    "athlete": {"id": str(index), "displayName": f"Player {index}"},
+                }
+                for index in range(1, 13)
+            ],
+        }]
+
+        players = api_fetcher._espn_starters(
+            roster, "1", "Arsenal", "home"
+        )
+
+        self.assertEqual(len(players), 11)
+        self.assertEqual(
+            [player["player"]["id"] for player in players],
+            [str(index) for index in (1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12)],
+        )
+
+    def test_cup_match_accepts_five_players_and_youth_opponent(self):
+        event = {
+            "id": "76543",
+            "date": "2026-12-16T19:00Z",
+            "status": {"type": {"completed": True, "state": "post"}},
+            "league": {"slug": "eng.fa"},
+            "competitions": [{
+                "competitors": [
+                    {
+                        "homeAway": "home",
+                        "team": {"id": "1", "displayName": "Arsenal"},
+                    },
+                    {
+                        "homeAway": "away",
+                        "team": {"id": "2", "displayName": "Liverpool U19"},
+                    },
+                ],
+            }],
+        }
+        summary = {
+            "header": {
+                "competitions": [{
+                    "competitors": [
+                        {
+                            "homeAway": "home",
+                            "score": "2",
+                            "team": {"id": "1", "displayName": "Arsenal"},
+                        },
+                        {
+                            "homeAway": "away",
+                            "score": "1",
+                            "team": {"id": "2", "displayName": "Liverpool U19"},
+                        },
+                    ],
+                }],
+            },
+            "rosters": [{
+                "team": {"id": "1", "displayName": "Arsenal"},
+                "homeAway": "home",
+                "roster": [
+                    {
+                        "starter": False,
+                        "athlete": {
+                            "id": str(index),
+                            "displayName": f"Player {index}",
+                            "position": {"abbreviation": "CM"},
+                        },
+                        "stats": [
+                            {"name": "totalShots", "value": 1},
+                            {"name": "totalPasses", "value": 10},
+                        ],
+                    }
+                    for index in range(1, 6)
+                ],
+            }],
+        }
+        cache_before = dict(api_fetcher.ESPN_DAY_CACHE)
+        try:
+            api_fetcher.ESPN_DAY_CACHE.clear()
+            with patch.object(
+                api_fetcher,
+                "_espn_get_json",
+                side_effect=lambda url, params=None: (
+                    summary
+                    if url.endswith("/summary")
+                    else {"events": [event]}
+                    if url.endswith("/eng.fa/scoreboard")
+                    else {"events": []}
+                ),
+            ):
+                frame, _, source = api_fetcher.fetch_level_espn(
+                    "Arsenal", "Liverpool", "16.12.2026"
+                )
+            self.assertEqual(source, "API 2 (ESPN)")
+            self.assertEqual(int(frame["goals_for"].iloc[0]), 2)
+            self.assertEqual(float(frame["passes"].iloc[0]), 50.0)
+            self.assertEqual(int(frame["is_match_lineup"].iloc[0]), 1)
+            self.assertEqual(
+                frame.loc[frame["player_key"] != "", "player_key"].nunique(), 5
+            )
+        finally:
+            api_fetcher.ESPN_DAY_CACHE.clear()
+            api_fetcher.ESPN_DAY_CACHE.update(cache_before)
+
     def test_squad_filter_and_fuzzy_opponent_roots(self):
         for squad in (
             "Club W", "Women FC", "Feminino", "Femenino", "Femminile",
