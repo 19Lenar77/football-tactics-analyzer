@@ -921,7 +921,11 @@ def _select_main_feature_and_human_factor(
 
 def summarize_accuracy(hist_df):
     """Честный подсчёт точности и байесовская самокалибровка весов по завершённым матчам базы."""
-    w = {"w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20, "trap_line": 54.5, "bus_line": 51.5}
+    w = {
+        "w_eff": 1.00, "w_xt": 1.35, "w_goals": 1.20,
+        "trap_line": 54.5, "bus_line": 51.5,
+        "theta_att": 0.45, "theta_def": 0.35, "pi0": 0.05,
+    }
     if hist_df is None or hist_df.empty or "Факт счёт" not in hist_df.columns:
         return w, "Готов к анализу (5 фишек + Граф составов + Погода) | 0 завершённых матчей"
 
@@ -932,6 +936,32 @@ def summarize_accuracy(hist_df):
     played = hist_df[valid_mask].copy()
     if played.empty:
         return w, "Готов к анализу (5 фишек + Граф составов + Погода) | 0 завершённых матчей"
+
+    draw_count = 0
+    att_x, att_g, def_x, def_g = [], [], [], []
+    for _, row in played.iterrows():
+        try:
+            gf, ga = [int(x) for x in str(row["Факт счёт"]).split(":")]
+            draw_count += int(gf == ga)
+            for side, goals, against in (("А", gf, ga), ("Б", ga, gf)):
+                own_xt = float(str(row.get(f"{side}: xT", "0")).replace(",", "."))
+                opp = "Б" if side == "А" else "А"
+                opp_xt = float(str(row.get(f"{opp}: xT", "0")).replace(",", "."))
+                att_x.append(own_xt)
+                att_g.append(goals)
+                def_x.append(opp_xt)
+                def_g.append(against)
+        except Exception:
+            continue
+    if len(played) >= 15:
+        w["pi0"] = float(np.clip((15.0 * 0.05 + draw_count) / (15.0 + len(played)), 0.02, 0.25))
+    if len(att_x) >= 3 and np.std(att_x) > 1e-9 and np.std(def_x) > 1e-9:
+        att_corr = float(np.corrcoef(att_x, att_g)[0, 1])
+        def_corr = float(np.corrcoef(def_x, def_g)[0, 1])
+        if math.isfinite(att_corr):
+            w["theta_att"] = float(np.clip(0.45 + 0.10 * att_corr * len(att_x) / (len(att_x) + 10.0), 0.30, 0.60))
+        if math.isfinite(def_corr):
+            w["theta_def"] = float(np.clip(0.35 + 0.10 * def_corr * len(def_x) / (len(def_x) + 10.0), 0.20, 0.50))
 
     chk_col = played["Проверка"].astype(str) if "Проверка" in played.columns else pd.Series([], dtype=str)
     hits = int(chk_col.str.contains("✅", na=False).sum())
@@ -968,6 +998,49 @@ def summarize_accuracy(hist_df):
         return w, f"Готов к анализу | Завершено игр: {len(played)}"
     acc = hits / active * 100.0
     return w, f"Точность: {hits} из {active} ({acc:.1f}%) | Веса: xT={w['w_xt']}, Зоны={w['w_eff']} | Игр: {len(played)}"
+
+
+def _robust_iqr(values):
+    vals = np.asarray(values, dtype=float)
+    vals = vals[np.isfinite(vals)]
+    return float(np.percentile(vals, 75) - np.percentile(vals, 25)) if len(vals) else 0.0
+
+
+def _physical_line_geometry(df_match, raw, spread_val):
+    positions = {"D": ("LB", "CB", "RB"), "M": ("LM", "CM", "RM"), "A": ("LW", "RW", "ST")}
+    available = {"D": [], "M": [], "A": []}
+    all_x = []
+    if df_match is not None and len(df_match) and "field_x" in df_match.columns:
+        players = df_match[df_match["object_type"] == "player"] if "object_type" in df_match.columns else df_match
+        x_values = pd.to_numeric(players["field_x"], errors="coerce")
+        x_values = x_values[(x_values >= 0.0) & (x_values <= 105.0)]
+        all_x = x_values.tolist()
+        if "position" in players.columns:
+            for line, roles in positions.items():
+                line_x = pd.to_numeric(
+                    players.loc[players["position"].astype(str).str.upper().isin(roles), "field_x"],
+                    errors="coerce",
+                )
+                available[line] = line_x[(line_x >= 0.0) & (line_x <= 105.0)].tolist()
+
+    avg_x = float(np.clip(raw.get("avg_x", 52.5), 0.0, 105.0))
+    spread = max(0.0, float(spread_val))
+    fallback = {
+        "D": float(np.clip(avg_x - spread / 2.0, 0.0, 105.0)),
+        "M": avg_x,
+        "A": float(np.clip(avg_x + spread / 2.0, 0.0, 105.0)),
+    }
+    x_lines = {
+        line: float(np.median(available[line])) if available[line] else fallback[line]
+        for line in ("D", "M", "A")
+    }
+    x_c = float(np.mean(all_x)) if all_x else avg_x
+    d_value = max(x_lines["A"] - x_lines["M"], x_lines["M"] - x_lines["D"], 5.0)
+    c_value = float(np.clip(1.0 - d_value / 70.0, 0.25, 0.90)) * (
+        1.0 - 0.35 * abs(x_c - 52.5) / 52.5
+    )
+    return d_value, c_value, x_lines, x_c
+
 
 def analyze_team_steps(items_list, w, upcoming_match_date=None):
     """Симметричный анализ серии (3..5 игр снизу вверх): составы + баланс атаки/обороны + нелинейный шум."""
@@ -1044,6 +1117,7 @@ def analyze_team_steps(items_list, w, upcoming_match_date=None):
             "dt": m["dt"],
             "date": m["date"],
             "team": m["team"],
+            "df": df_m,
             "sig": m["sig"],
             "raw": raw,
             "xt": xt_val,
@@ -1062,6 +1136,133 @@ def analyze_team_steps(items_list, w, upcoming_match_date=None):
             "levers": step_levers,
         })
 
+    line_values = [
+        _physical_line_geometry(s.get("df"), s["raw"], s["spread"])
+        for s in step_records
+    ]
+    x1 = np.asarray([float(s["raw"].get("att_zone_pct", 22.0) or 0.0) for s in step_records])
+    x2 = np.asarray([
+        float(s["raw"].get("box_pct", 9.5) or 0.0) +
+        0.35 * float(s["raw"].get("shots", 0.0) or 0.0)
+        for s in step_records
+    ])
+    n0_iqr = 2.0
+    med_x1, med_x2 = float(np.median(x1)), float(np.median(x2))
+    iqr_x1 = (n0_iqr * 6.0 + n * _robust_iqr(x1)) / (n0_iqr + n)
+    iqr_x2 = (n0_iqr * 3.2 + n * _robust_iqr(x2)) / (n0_iqr + n)
+    z1 = np.clip((x1 - med_x1) / (iqr_x1 + 1e-6), -2.5, 2.5)
+    z2 = np.clip((x2 - med_x2) / (iqr_x2 + 1e-6), -2.5, 2.5)
+    var1 = iqr_x1 / (abs(med_x1) + 1.0)
+    var2 = iqr_x2 / (abs(med_x2) + 1.0)
+    inv1, inv2 = 1.0 / max(var1, 1e-6), 1.0 / max(var2, 1e-6)
+    weight1, weight2 = inv1 / (inv1 + inv2), inv2 / (inv1 + inv2)
+    h_values = weight1 * z1 + weight2 * z2
+
+    c_values = np.asarray([entry[1] for entry in line_values], dtype=float)
+    med_c = float(np.median(c_values))
+    iqr_c = (n0_iqr * 0.12 + n * _robust_iqr(c_values)) / (n0_iqr + n)
+    z_c = np.clip((c_values - med_c) / (iqr_c + 1e-6), -2.5, 2.5)
+    h_iqr, c_iqr = _robust_iqr(h_values), _robust_iqr(c_values)
+    h_var = h_iqr / (abs(float(np.median(h_values))) + 1.0)
+    c_var = c_iqr / (abs(med_c) + 1.0)
+    inv_h, inv_c = 1.0 / max(h_var, 1e-6), 1.0 / max(c_var, 1e-6)
+    weight_h, weight_c = inv_h / (inv_h + inv_c), inv_c / (inv_h + inv_c)
+    i_raw = weight_h * h_values + weight_c * z_c
+    intensity = np.exp(0.35 * np.clip(i_raw, -2.5, 2.5))
+
+    dt_hours_values = []
+    recovery_values = []
+    f_values = []
+    for i, record in enumerate(step_records):
+        if i == 0:
+            dt_hours = 144.0
+        elif record["dt"] == pd.Timestamp.min or step_records[i - 1]["dt"] == pd.Timestamp.min:
+            dt_hours = 144.0
+        else:
+            dt_hours = max(0.0, float((record["dt"] - step_records[i - 1]["dt"]).total_seconds()) / 3600.0)
+        if i > 0 and squads[i] and squads[i - 1]:
+            union = len(squads[i] | squads[i - 1])
+            jaccard = len(squads[i] & squads[i - 1]) / float(union) if union else 0.0
+            squad_refresh = 1.0 - jaccard
+        else:
+            squad_refresh = 0.15
+        r_base = 1.0 / (1.0 + math.exp(-0.065 * (dt_hours - 66.0)))
+        recovery = r_base + (1.0 - r_base) * squad_refresh * math.exp(-dt_hours / 72.0)
+        f_value = round(float(recovery * intensity[i]), 4)
+        d_value, c_value, x_lines, x_c = line_values[i]
+        record.update({
+            "F_t": f_value,
+            "D_t": float(d_value),
+            "C_t": float(c_value),
+            "H_t": float(h_values[i]),
+            "R_t": float(recovery),
+            "dt_hours": float(dt_hours),
+            "x_D": float(x_lines["D"]),
+            "x_M": float(x_lines["M"]),
+            "x_A": float(x_lines["A"]),
+            "x_c": float(x_c),
+        })
+        dt_hours_values.append(dt_hours)
+        recovery_values.append(recovery)
+        f_values.append(f_value)
+
+    f_array = np.asarray(f_values, dtype=float)
+    date_values = [
+        (record["dt"] - step_records[0]["dt"]).total_seconds() / 86400.0
+        if record["dt"] != pd.Timestamp.min and step_records[0]["dt"] != pd.Timestamp.min
+        else float(i)
+        for i, record in enumerate(step_records)
+    ]
+    x_dates = np.asarray(date_values, dtype=float)
+    if n >= 2 and float(np.sum((x_dates - np.mean(x_dates)) ** 2)) > 1e-9:
+        slope = float(np.polyfit(x_dates, f_array, 1)[0])
+        fit = np.polyval(np.polyfit(x_dates, f_array, 1), x_dates)
+        residual_df = max(n - 2, 1)
+        residual_var = float(np.sum((f_array - fit) ** 2) / residual_df)
+        residual_var_post = (residual_df * residual_var + 2.0 * 0.12 ** 2) / (residual_df + 2.0)
+        slope_se = math.sqrt(residual_var_post / float(np.sum((x_dates - np.mean(x_dates)) ** 2)))
+    else:
+        slope, slope_se = 0.0, 0.12
+    f_base = max(abs(float(np.median(f_array))), _robust_iqr(f_array) / 1.349, 0.05)
+    k_n = min(1.0, max(0.4, (n - 2) / 3.0))
+    alpha = (slope / f_base) * k_n
+    alpha_se = slope_se / f_base * k_n
+    sigma_alpha = math.sqrt(1.0 / (1.0 / 0.08 ** 2 + 1.0 / max(alpha_se ** 2, 1e-12)))
+    delta_alpha = 1.645 * sigma_alpha
+    f_sigma = max(_robust_iqr(f_array) / 1.349, 0.0)
+    f_prev_mean = float(np.mean(f_array[:-1])) if n > 1 else float(f_array[-1])
+    dt_rest_hours = float(dt_hours_values[-1]) if dt_hours_values else 144.0
+    impulse = ((float(f_array[-1]) - f_prev_mean) / max(f_prev_mean, 0.05)) * (dt_rest_hours / 66.0)
+    delta_impulse = (
+        1.645 * (f_sigma / max(f_prev_mean, 0.05)) *
+        math.sqrt(1.0 + 1.0 / max(n - 1, 1)) * (dt_rest_hours / 66.0)
+    )
+    score_rows = [(i, s) for i, s in enumerate(step_records) if s["gf"] >= 0 and s["ga"] >= 0]
+    rho_conv = 0.0
+    if score_rows:
+        known_f = np.asarray([f_array[i] for i, _ in score_rows], dtype=float)
+        goal_diff = np.asarray([s["gf"] - s["ga"] for _, s in score_rows], dtype=float)
+        if float(np.std(goal_diff)) < 1e-6:
+            mean_diff = float(np.mean(goal_diff))
+            rho_raw = 0.50 if mean_diff > 0 else (-0.50 if mean_diff < 0 else 0.0)
+        elif float(np.std(known_f)) < 1e-9:
+            rho_raw = 0.0
+        else:
+            rho_raw = float(np.corrcoef(known_f, goal_diff)[0, 1])
+        rho_conv = float(np.clip(rho_raw * (len(score_rows) / (len(score_rows) + 2.0)), -1.0, 1.0))
+    w_conv = float(np.clip(0.5 + 0.5 * rho_conv, 0.15, 1.0))
+    alpha_eff, impulse_eff = alpha * w_conv, impulse * w_conv
+    readiness = float(np.clip(1.0 + math.tanh(2.2 * alpha_eff + 1.4 * impulse_eff), 0.80, 1.22))
+    physics = {
+        "alpha": float(alpha), "delta_alpha": float(delta_alpha),
+        "a": float(impulse), "delta_a": float(delta_impulse),
+        "rho_conv": float(rho_conv), "w_conv": w_conv,
+        "alpha_eff": float(alpha_eff), "a_eff": float(impulse_eff),
+        "G": readiness, "F_sigma": float(f_sigma),
+        "D_mean": float(np.mean([s["D_t"] for s in step_records])),
+        "H_mean": float(np.mean([s["H_t"] for s in step_records])),
+        "C_mean": float(np.mean([s["C_t"] for s in step_records])),
+    }
 
     w_steps = np.linspace(0.65, 1.35, n)
     w_steps = w_steps / np.sum(w_steps)
@@ -1231,6 +1432,7 @@ def analyze_team_steps(items_list, w, upcoming_match_date=None):
         "high_line_vuln": high_line_vuln,
         "feature_pack": feature_pack,
         "avg_grid": avg_grid,
+        "physics": physics,
     }
 
 def _gamma_status_text(gamma):
@@ -1355,58 +1557,76 @@ def _compute_style_clash_bonus(prof_a, prof_b, w_mult, heavy_weather=False):
         "reasons_b": clash_reasons_b,
     }
 
-def _build_human_summary(fav, und, pf, pu, mode, clash_info, is_fav_a, weather_note=""):
-    """Формирует понятный прогноз простым языком: главная фишка, тренд, граф состава и столкновение стилей."""
-    fp_f = pf["feature_pack"]
-    fp_u = pu["feature_pack"]
+def _build_human_summary(fav, und, pf, pu, mode, clash_info, is_fav_a, weather_note="", model_info=None):
+    """Структурированный вердикт по серии и физическому вектору без упоминания игроков."""
+    model_info = model_info or {}
 
-    f_desc = f"«{fp_f['feature_name']}» ({_gamma_status_text(fp_f['gamma'])}; {fp_f['human_note']})"
-    u_desc = f"«{fp_u['feature_name']}» ({_gamma_status_text(fp_u['gamma'])}; {fp_u['human_note']})"
+    def series_description(profile):
+        physics = profile["physics"]
+        alpha, delta = physics["alpha"], physics["delta_alpha"]
+        f_values = [step["F_t"] for step in profile["steps"]]
+        irregular = _robust_iqr(f_values) / max(abs(float(np.median(f_values))), 0.05) > 0.35
+        if alpha > delta:
+            rhythm = "набирает ход"
+        elif alpha < -delta:
+            rhythm = "сбавляет темп"
+        elif irregular:
+            rhythm = "рваный ритм против разных соперников"
+        else:
+            rhythm = "ровно держит рисунок"
+        return f"{profile['n']} игр: {rhythm} (α={alpha:+.3f}, коридор ±δ_α={delta:.3f})"
 
-    fav_reasons = list(clash_info["reasons_a"] if is_fav_a else clash_info["reasons_b"])
-    if (pf["xt_bal"] - pu["xt_bal"]) >= 0.30:
-        fav_reasons.append(f"создаёт более опасные моменты в штрафной (баланс угрозы {pf['xt_bal']} против {pu['xt_bal']})")
-    if pf["is_spring"] and not pu["is_spring"]:
-        fav_reasons.append("накопила нереализованные моменты в прошлых играх и готова к прорыву")
-
-    und_weak = []
-    if not fp_u["bridge_alive"]:
-        und_weak.append(f"нарушена связность состава ({fp_u['human_note']})")
-    elif -0.15 > fp_u["gamma"]:
-        und_weak.append(f"её главный козырь «{fp_u['feature_name']}» угасает в последних турах")
-    if pu["leak_w"] >= 1.45 and (pu["leak_w"] - pf["leak_w"]) >= 0.40:
-        und_weak.append(f"много пропускает в обороне (в среднем {pu['leak_w']:.1f} мяча за игру)")
-    if pu["fatigued"] and not pf["fatigued"]:
-        und_weak.append(f"накопила усталость на коротком отдыхе ({pu['rest_days']} дн.)")
-
-    w_tail = f" Погода: {weather_note}." if weather_note else ""
-
-    if mode == "draw":
+    def physical_description(profile):
+        physics = profile["physics"]
+        alpha_signal = "выше шума" if abs(physics["alpha"]) > physics["delta_alpha"] else "в пределах шума"
+        impulse_signal = "выше шума" if abs(physics["a"]) > physics["delta_a"] else "в пределах шума"
+        rho = physics["rho_conv"]
+        if rho >= 0.15:
+            conversion = "подъём подтверждается очками и счётом"
+        elif rho <= -0.15:
+            conversion = "холостой разгон без конверсии в голы"
+        else:
+            conversion = "связь физики со счётом пока неубедительна"
         return (
-            f"Ожидается равная игра с высокой вероятностью НИЧЬЕЙ (Х). "
-            f"Козырь {fav}: {f_desc}. Козырь {und}: {u_desc}. "
-            f"Игровые рычаги команд взаимно гасят друг друга.{w_tail}"
+            f"{profile['team']}: α={physics['alpha']:+.3f} против ±δ_α={physics['delta_alpha']:.3f} ({alpha_signal}); "
+            f"a={physics['a']:+.3f} против ±δ_a={physics['delta_a']:.3f} ({impulse_signal}); "
+            f"ρ_conv={rho:+.3f} — {conversion}"
         )
 
-    if mode == "trap":
-        return (
-            f"Фаворит — {fav} (1Х/Х2), аутсайдер — {und}. "
-            f"Козырь {fav}: {f_desc}. Козырь {und}: {u_desc}. "
-            f"{und} высоко поднимает линию обороны ({pu['ln_w']}м) при уязвимой защите ({pu['leak_w']:.1f} проп./матч), "
-            f"чем {fav} воспользуется в быстрых выпадах.{w_tail}"
-        )
+    d_f, d_u = pf["physics"]["D_mean"], pu["physics"]["D_mean"]
+    delta_d = float(model_info.get("delta_D", 0.0))
+    if abs(d_f - d_u) <= delta_d:
+        geometry = f"компактность статистически равна (D_t {d_f:.1f} м против {d_u:.1f} м, коридор ±δ_D={delta_d:.1f} м)"
+    elif d_f < d_u:
+        geometry = f"блок плотнее у {fav} (D_t {d_f:.1f} м против {d_u:.1f} м, коридор ±δ_D={delta_d:.1f} м)"
+    else:
+        geometry = f"блок плотнее у {und} (D_t {d_u:.1f} м против {d_f:.1f} м, коридор ±δ_D={delta_d:.1f} м)"
+    delta_h = float(model_info.get("delta_H", 0.0))
+    geometry += (
+        f"; интенсивность H_t {pf['physics']['H_mean']:+.2f} против {pu['physics']['H_mean']:+.2f} "
+        f"(коридор ±δ_H={delta_h:.2f})"
+    )
 
     parts = [
-        f"Фаворит — {fav}, аутсайдер — {und}.",
-        f"Козырь {fav}: {f_desc}.",
-        f"Козырь {und}: {u_desc}.",
+        f"{'Ожидается НИЧЬЯ (Х).' if mode == 'draw' else f'Фаворит — {fav}, аутсайдер — {und}.'}",
+        f"Тактика и динамика: {fav} {series_description(pf)}; {und} {series_description(pu)}.",
+        f"Вектор физики 11 игроков: {physical_description(pf)}; {physical_description(pu)}.",
+        f"Геометрия трёх линий: {geometry}.",
     ]
-    if fav_reasons:
-        parts.append(f"Решающий фактор столкновения: {fav} {fav_reasons[0]}.")
-    if und_weak:
-        parts.append(f"Уязвимость {und}: {und_weak[0]}.")
+    if mode == "draw":
+        la = float(model_info.get("lambda_fav", 0.0))
+        lb = float(model_info.get("lambda_und", 0.0))
+        delta_l = float(model_info.get("delta_lambda", 0.0))
+        draw_kind = model_info.get("draw_type", "средняя ничья")
+        parts.append(
+            f"Ожидаемые голы: λ={la:.2f} против λ={lb:.2f}; |Δλ|={abs(la - lb):.2f} "
+            f"при коридоре ±δ_λ={delta_l:.2f} — {draw_kind}."
+        )
     if weather_note:
-        parts.append(f"Погода: {weather_note}.")
+        if float(model_info.get("w_mult", 1.0)) <= 0.80:
+            parts.append(f"Погодный фактор активен и нивелирует разницу: {weather_note}.")
+        else:
+            parts.append(f"Погодный фактор: {weather_note}.")
     return " ".join(parts)
 
 def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", up_ctx=None):
@@ -1513,6 +1733,12 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
         0.30 * (float(prof_a.get("leak_w", 1.15)) - 1.0) +
         0.07 * (clash_info["clash_b"] - clash_info["clash_a"])
     )
+    theta_att = float(w.get("theta_att", 0.45))
+    theta_def = float(w.get("theta_def", 0.35))
+    readiness_a = float(prof_a.get("physics", {}).get("G", 1.0))
+    readiness_b = float(prof_b.get("physics", {}).get("G", 1.0))
+    lambda_a *= readiness_a ** theta_att * readiness_b ** (-theta_def)
+    lambda_b *= readiness_b ** theta_att * readiness_a ** (-theta_def)
     if heavy_weather:
         if not prof_a["feature_pack"]["bridge_alive"]:
             lambda_b += 0.15
@@ -1524,42 +1750,102 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     lambda_a = float(np.clip(lambda_a, 0.35, 3.20))
     lambda_b = float(np.clip(lambda_b, 0.35, 3.20))
 
+    def expected_goals(profile):
+        known = [s["gf"] for s in profile["steps"] if s["gf"] >= 0 and s["ga"] >= 0]
+        return len(known), float(sum(known))
+
+    n_a, sum_gf_a = expected_goals(prof_a)
+    n_b, sum_gf_b = expected_goals(prof_b)
+    n0_lambda, mu0_lambda = 3.0, 1.35
+    var_a = (n0_lambda * mu0_lambda + sum_gf_a) / ((n0_lambda + n_a) ** 2)
+    var_b = (n0_lambda * mu0_lambda + sum_gf_b) / ((n0_lambda + n_b) ** 2)
+    delta_lambda = float(np.clip(1.28 * math.sqrt(var_a + var_b), 0.22, 0.42))
+
+    def robust_standard_error(profile, field):
+        vals = [float(s.get(field, 0.0)) for s in profile["steps"]]
+        n_vals = max(len(vals), 1)
+        scale = _robust_iqr(vals) / 1.349
+        return scale / math.sqrt(n_vals)
+
+    delta_d = 1.645 * math.sqrt(
+        robust_standard_error(prof_a, "D_t") ** 2 + robust_standard_error(prof_b, "D_t") ** 2
+    )
+    delta_h = 1.645 * math.sqrt(
+        robust_standard_error(prof_a, "H_t") ** 2 + robust_standard_error(prof_b, "H_t") ** 2
+    )
+    delta_d = max(delta_d, 0.1)
+    delta_h = max(delta_h, 0.01)
+
     poisson_a = [
         (lambda_a ** goals) * math.exp(-lambda_a) / math.factorial(goals)
-        for goals in range(21)
+        for goals in range(7)
     ]
     poisson_b = [
         (lambda_b ** goals) * math.exp(-lambda_b) / math.factorial(goals)
-        for goals in range(21)
+        for goals in range(7)
     ]
-    p1 = sum(poisson_a[i] * poisson_b[j] for i in range(21) for j in range(21) if i > j)
-    px = sum(poisson_a[i] * poisson_b[i] for i in range(21))
-    p2 = sum(poisson_a[i] * poisson_b[j] for i in range(21) for j in range(21) if i < j)
+    p1 = sum(poisson_a[i] * poisson_b[j] for i in range(7) for j in range(7) if i > j)
+    px = sum(poisson_a[i] * poisson_b[i] for i in range(7))
+    p2 = sum(poisson_a[i] * poisson_b[j] for i in range(7) for j in range(7) if i < j)
     probability_mass = p1 + px + p2
     p1 /= probability_mass
     px /= probability_mass
     p2 /= probability_mass
+    pi0 = float(np.clip(w.get("pi0", 0.05), 0.0, 0.50))
+    p_infl_draw = pi0 + (1.0 - pi0) * px
+    p_infl_1 = (1.0 - pi0) * p1
+    p_infl_2 = (1.0 - pi0) * p2
     net = round(lambda_a - lambda_b, 2)
 
-    if px >= max(p1, p2) or (abs(lambda_a - lambda_b) <= 0.18 and lambda_a + lambda_b <= 2.15):
+    draw_kind = (
+        "низовая ничья (0:0 / 1:1)" if lambda_a + lambda_b < 2.15 else
+        ("средняя ничья (1:1 / 2:2)" if lambda_a + lambda_b < 2.85 else "результативная ничья (2:2 / 3:3)")
+    )
+    force_draw = (
+        (abs(lambda_a - lambda_b) <= delta_lambda and p_infl_draw >= 0.78 * max(p_infl_1, p_infl_2)) or
+        p_infl_draw >= max(p_infl_1, p_infl_2) or
+        (abs(lambda_a - lambda_b) <= 0.65 and w_mult <= 0.80)
+    )
+    lambda_by_team = {ta: lambda_a, tb: lambda_b}
+
+    def und_team(team):
+        return tb if team == ta else ta
+
+    def model_summary(favored_team):
+        other_team = und_team(favored_team)
+        return {
+            "lambda_fav": lambda_by_team[favored_team],
+            "lambda_und": lambda_by_team[other_team],
+            "delta_lambda": delta_lambda,
+            "delta_D": delta_d,
+            "delta_H": delta_h,
+            "draw_type": draw_kind,
+            "w_mult": w_mult,
+        }
+
+    if force_draw:
         sig = f"НИЧЬЯ (Х) — равное противостояние | {tot_h}"
-        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "draw", clash_info, True, weather_note)
+        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "draw", clash_info, True, weather_note, model_summary(ta))
     elif p1 > p2:
         outcome = "П1" if p1 > 0.52 else "1Х"
         sig = f"Фаворит: {ta} ({outcome}; P={p1:.1%}) | {tot_h}"
-        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "fav", clash_info, True, weather_note)
+        cmt = _build_human_summary(ta, tb, prof_a, prof_b, "fav", clash_info, True, weather_note, model_summary(ta))
     else:
         outcome = "П2" if p2 > 0.52 else "Х2"
         sig = f"Фаворит: {tb} ({outcome}; P={p2:.1%}) | {tot_h}"
-        cmt = _build_human_summary(tb, ta, prof_b, prof_a, "fav", clash_info, False, weather_note)
+        cmt = _build_human_summary(tb, ta, prof_b, prof_a, "fav", clash_info, False, weather_note, model_summary(tb))
 
     return {
         "diff": net,
         "sig": sig,
         "comment": cmt,
-        "probabilities": {"П1": p1, "Х": px, "П2": p2},
+        "probabilities": {"П1": p_infl_1, "Х": p_infl_draw, "П2": p_infl_2},
         "lambda_a": lambda_a,
         "lambda_b": lambda_b,
+        "delta_lambda": delta_lambda,
+        "delta_D": delta_d,
+        "delta_H": delta_h,
+        "pi0": pi0,
         "steps_detail": " || ".join(step_lines),
         "az_a": az_a, "az_b": az_b, "bx_a": bx_a, "bx_b": bx_b,
         "xt_a": xt_a, "xt_b": xt_b, "ln_a": ln_a, "ln_b": ln_b,
