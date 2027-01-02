@@ -673,13 +673,29 @@ def get_open_meteo_day(city_name, date_str="", is_forecast=True):
         return 0.0, 0.0
 
 
+REGION_NAMES = {
+    norm_team(name)
+    for name in (
+        "lombardy", "tuscany", "catalonia", "campania", "apulia", "galicia",
+        "saarland", "bavaria", "west midlands", "north rhine westphalia",
+        "east sussex", "west yorkshire", "tyne and wear", "greater manchester",
+        "merseyside", "nottinghamshire",
+    )
+}
+
+
 def resolve_team_city(team_name):
     """Определяет город домашней команды (0 платных токенов: локальный кэш -> Wikipedia API)."""
     clean_k = resolve_team_name(team_name)
     if not clean_k:
         return ""
     cached_val = str(TEAM_CITY_CACHE.get(clean_k, "")).strip()
-    if cached_val and norm_team(cached_val) != clean_k and norm_team(cached_val) not in clean_k.split():
+    if (
+        cached_val
+        and norm_team(cached_val) not in REGION_NAMES
+        and norm_team(cached_val) != clean_k
+        and norm_team(cached_val) not in clean_k.split()
+    ):
         return cached_val
 
     city_found = ""
@@ -707,7 +723,13 @@ def resolve_team_city(team_name):
                 )
             if m_loc:
                 cand = m_loc.group(1).strip()
-                if len(cand) >= 3 and norm_team(cand) not in ("england", "spain", "italy", "germany", "france", "russia"):
+                if (
+                    len(cand) >= 3
+                    and norm_team(cand) not in REGION_NAMES
+                    and norm_team(cand) not in (
+                        "england", "spain", "italy", "germany", "france", "russia"
+                    )
+                ):
                     city_found = cand
                     break
     except Exception:
@@ -969,9 +991,20 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
     df = build_full_pitch_df(team, real_date, event_id, poss, shots, passes, crosses, players_lin, gf_val, ga_val, is_match_lineup=bool(players_lin))
     return df, real_date, "API 1 (Sofascore)"
 ESPN_LEAGUES = (
-    "eng.1", "eng.2", "esp.1", "esp.copa_del_rey", "ita.1", "ger.1",
-    "fra.1", "uefa.champions", "uefa.europa", "uefa.europa.conference",
+    "eng.1", "eng.2", "eng.fa", "eng.league_cup", "eng.charity",
+    "esp.1", "esp.2", "esp.copa_del_rey", "esp.super_cup",
+    "ita.1", "ita.2", "ita.coppa_italia", "ita.super_cup",
+    "ger.1", "ger.2", "ger.dfb_pokal", "ger.super_cup",
+    "fra.1", "fra.coupe_de_france",
+    "uefa.champions", "uefa.europa", "uefa.europa.conference",
+    "fifa.club_world_cup",
 )
+ESPN_CUP_AND_INTERNATIONAL_LEAGUES = {
+    "eng.fa", "eng.league_cup", "eng.charity", "esp.copa_del_rey",
+    "esp.super_cup", "ita.coppa_italia", "ita.super_cup", "ger.dfb_pokal",
+    "ger.super_cup", "fra.coupe_de_france", "uefa.champions", "uefa.europa",
+    "uefa.europa.conference", "fifa.club_world_cup",
+}
 ESPN_API_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 
 
@@ -1132,6 +1165,42 @@ def fetch_level_espn(team, opponent, exact_date):
     stage_one_matches = []
     exact_date_matches = []
     seen_events = set()
+
+    def has_requested_match(events):
+        for event in events:
+            if not isinstance(event, dict) or not _espn_event_completed(event):
+                continue
+            event_dt = _espn_event_date(event)
+            if not event_dt or abs((event_dt - target_dt).days) > 1:
+                continue
+            competition = (event.get("competitions") or [{}])[0]
+            competitors = competition.get("competitors", [])
+            if len(competitors) < 2:
+                continue
+            named_competitors = []
+            for entry in competitors:
+                entry_team = entry.get("team") if isinstance(entry.get("team"), dict) else {}
+                name = (
+                    entry_team.get("displayName")
+                    or entry_team.get("shortDisplayName")
+                    or entry_team.get("name", "")
+                )
+                if not name or is_bad_squad(name):
+                    named_competitors = []
+                    break
+                named_competitors.append((entry, name))
+            team_found = any(
+                _espn_team_matches(name, team) for _, name in named_competitors
+            )
+            opponent_found = any(
+                _opponent_name_matches(name, opponent)
+                for _, name in named_competitors
+                if not _espn_team_matches(name, team)
+            )
+            if team_found and opponent_found:
+                return True
+        return False
+
     for day in (target_dt, target_dt - timedelta(days=1), target_dt + timedelta(days=1)):
         day_key = day.strftime("%Y%m%d")
         global_cache_key = f"all_{day_key}"
@@ -1140,9 +1209,11 @@ def fetch_level_espn(team, opponent, exact_date):
                 f"{ESPN_API_BASE}/scoreboard", {"dates": day_key}
             )
         global_payload = ESPN_DAY_CACHE[global_cache_key]
-        events = global_payload.get("events", []) if isinstance(global_payload, dict) else []
-        if not events:
-            events = []
+        events = list(
+            global_payload.get("events", []) if isinstance(global_payload, dict) else []
+        )
+        if not has_requested_match(events):
+            league_events = []
             for league in ESPN_LEAGUES:
                 cache_key = f"{league}_{day_key}"
                 if cache_key not in ESPN_DAY_CACHE:
@@ -1151,7 +1222,10 @@ def fetch_level_espn(team, opponent, exact_date):
                     )
                 league_payload = ESPN_DAY_CACHE[cache_key]
                 if isinstance(league_payload, dict):
-                    events.extend(league_payload.get("events", []) or [])
+                    league_events.extend(league_payload.get("events", []) or [])
+                    if has_requested_match(league_events):
+                        break
+            events.extend(league_events)
 
         for event in events:
             if not isinstance(event, dict) or not _espn_event_completed(event):
@@ -1298,6 +1372,25 @@ def fetch_level_espn(team, opponent, exact_date):
             team,
             home_away,
         )
+        if (
+            shots <= 0
+            and passes <= 0
+            and len(players) >= 8
+            and gf_val >= 0
+            and ga_val >= 0
+            and league_slug in ESPN_CUP_AND_INTERNATIONAL_LEAGUES
+        ):
+            poss = float(np.clip(50.0 + (gf_val - ga_val) * 4.0, 38.0, 65.0))
+            roster_shots = sum(
+                player.get("statistics", {}).get("totalScoringAttempt", 0.0)
+                for player in players
+            )
+            roster_passes = sum(
+                player.get("statistics", {}).get("totalPasses", 0.0)
+                for player in players
+            )
+            shots = roster_shots if roster_shots > 0 else max(6.0, 10.0 + gf_val * 3.0 - ga_val)
+            passes = roster_passes if roster_passes > 0 else round(poss * 7.8)
         if shots <= 0 and passes <= 0 and len(players) < 8:
             continue
         event_seed = (
@@ -1306,7 +1399,7 @@ def fetch_level_espn(team, opponent, exact_date):
         )
         df = build_full_pitch_df(
             team, exact_date, event_seed, poss, shots, passes, crosses,
-            players, gf_val, ga_val, is_match_lineup=bool(players),
+            players, gf_val, ga_val, is_match_lineup=len(players) >= 8,
         )
         return df, exact_date, "API 2 (ESPN)"
 

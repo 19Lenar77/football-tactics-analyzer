@@ -425,6 +425,43 @@ def _compute_zone_grid_6x4(df_match):
     return (hist / s) if s > 0 else np.full((6, 4), 1.0 / 24.0)
 
 
+def _calendar_week_positions(step_records):
+    dates = []
+    for step in step_records:
+        value = step.get("dt")
+        try:
+            parsed = pd.to_datetime(value, errors="coerce")
+        except (TypeError, ValueError, OverflowError):
+            parsed = pd.NaT
+        if pd.isna(parsed) or parsed == pd.Timestamp.min:
+            return np.arange(len(step_records), dtype=float)
+        dates.append(parsed)
+
+    if not dates:
+        return np.array([], dtype=float)
+    first_date = dates[0]
+    t_weeks = np.array(
+        [(step_date - first_date).days / 7.0 for step_date in dates],
+        dtype=float,
+    )
+    if len(np.unique(t_weeks)) != len(t_weeks):
+        return np.arange(len(step_records), dtype=float)
+    return t_weeks
+
+
+def _linear_trend_slope(t_values, values):
+    if len(values) < 2:
+        return 0.0
+    t_values = np.asarray(t_values, dtype=float)
+    values = np.asarray(values, dtype=float)
+    centered_t = t_values - np.mean(t_values)
+    denominator = float(np.sum(centered_t ** 2))
+    return (
+        float(np.sum(centered_t * (values - np.mean(values))) / denominator)
+        if denominator > 0 else 0.0
+    )
+
+
 def _build_squad_interaction_graph(seq_steps):
     """Направленный граф 11 игроков (Защита -> Центр -> Атака) с учётом продуктивности Q(v)."""
     agg = {}
@@ -472,6 +509,63 @@ def _build_squad_interaction_graph(seq_steps):
             agg[pk]["flank_cnt"] += info["flank_cnt"]
             agg[pk]["touches"] += info["touches"]
 
+    week_positions = _calendar_week_positions(seq_steps)
+    lineups = [
+        {
+            canon_map.get(raw_pk, raw_pk)
+            for raw_pk in st.get("player_stats", {})
+        }
+        for st in seq_steps
+    ]
+    adjacent_coherence = []
+    for idx in range(1, len(lineups)):
+        previous, current = lineups[idx - 1], lineups[idx]
+        if previous and current:
+            adjacent_coherence.append(
+                len(previous & current) / float(len(previous | current))
+            )
+    mean_coherence = float(np.mean(adjacent_coherence)) if adjacent_coherence else 0.0
+
+    core_quality = []
+    for st in seq_steps:
+        player_stats = st.get("player_stats", {})
+        qualities = [
+            float(info.get("sharpness", info.get("xt_sum", 0.0)))
+            for info in player_stats.values()
+        ]
+        if qualities:
+            core_quality.append(float(np.mean(qualities)))
+        else:
+            core_quality.append(0.0)
+    positive_quality = [quality for quality in core_quality if quality > 0]
+    quality_mean = float(np.mean(positive_quality)) if positive_quality else 0.0
+    human_indices = []
+    human_scores = []
+    for idx, st in enumerate(seq_steps):
+        if not lineups[idx]:
+            continue
+        if idx == 0:
+            jacc = mean_coherence
+        elif lineups[idx - 1]:
+            previous, current = lineups[idx - 1], lineups[idx]
+            jacc = len(previous & current) / float(len(previous | current))
+        else:
+            jacc = 0.0
+        q_core = core_quality[idx] / quality_mean if quality_mean > 0 else 1.0
+        coh = float(np.clip((48.0 - st.get("spread", 48.0)) / 16.0, 0.35, 1.15))
+        human_indices.append(idx)
+        human_scores.append(0.45 * jacc + 0.35 * q_core + 0.20 * coh)
+
+    sample_conf = min(max((len(seq_steps) - 1) / 4.0, 0.25), 1.0)
+    human_slope = _linear_trend_slope(
+        [week_positions[idx] for idx in human_indices], human_scores
+    )
+    gamma_human = (
+        float(np.clip(human_slope / max(float(np.mean(human_scores)), 0.35), -0.50, 0.50))
+        * sample_conf
+        if human_scores else 0.0
+    )
+
     if len(agg) < 5:
         return {
             "has_graph": False,
@@ -483,6 +577,7 @@ def _build_squad_interaction_graph(seq_steps):
             "nodes": {},
             "new_blood_cnt": 0,
             "new_blood_quality": 1.0,
+            "gamma_human": gamma_human,
         }
 
     ranked_pks = sorted(
@@ -627,6 +722,7 @@ def _build_squad_interaction_graph(seq_steps):
         "canon_map": canon_map,
         "new_blood_cnt": new_blood_cnt,
         "new_blood_quality": round(new_blood_q, 3),
+        "gamma_human": gamma_human,
     }
 
 
@@ -676,11 +772,13 @@ def _select_main_feature_and_human_factor(
     r_star = max(keys, key=lambda k: w_feats[k])
     series_r = np.array([st["levers"][r_star] for st in step_records], dtype=float)
     if n >= 2:
-        t_idx = np.arange(n, dtype=float)
-        t_mean = float(np.mean(t_idx))
-        denom = float(np.sum((t_idx - t_mean) ** 2))
-        slope = float(np.sum((t_idx - t_mean) * (series_r - np.mean(series_r))) / denom) if denom > 0 else 0.0
-        gamma = float(np.clip(slope / max(float(np.mean(series_r)), 0.35), -0.65, 0.65))
+        t_weeks = _calendar_week_positions(step_records)
+        slope = _linear_trend_slope(t_weeks, series_r)
+        sample_conf = min(max((n - 1) / 4.0, 0.25), 1.0)
+        gamma = (
+            float(np.clip(slope / max(float(np.mean(series_r)), 0.35), -0.65, 0.65))
+            * sample_conf
+        )
     else:
         gamma = 0.0
 
@@ -774,6 +872,15 @@ def _select_main_feature_and_human_factor(
     if nb_cnt >= 2 and nb_q > 1.15 and gamma > 0.10 and graph_info.get("bridge_alive", True):
         eta_human *= 1.14
         human_notes.append("продуктивная свежая кровь усилила игровой ритм")
+
+    gamma_human = float(graph_info.get("gamma_human", 0.0))
+    eta_human = float(np.clip(
+        eta_human * (1.0 + 0.25 * gamma_human), 0.80, 1.22
+    ))
+    if gamma_human <= -0.14:
+        human_notes.append("нарастает выгорание и рассинхрон костяка от тура к туру")
+    elif gamma_human >= 0.14:
+        human_notes.append("сыгранность и тонус лидеров растут от игры к игре")
 
     eta_human = float(np.clip(eta_human, 0.80, 1.22))
     if dense_schedule and eta_human < 1.0:

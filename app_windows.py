@@ -1587,6 +1587,50 @@ class FootballTacticsApp:
             )
             return
 
+        home_team = str(upcoming_match.get("home_team", "")).strip()
+        away_team = str(upcoming_match.get("away_team", "")).strip()
+        if home_team and away_team:
+            def normalize_name(name):
+                return "".join(char for char in name.casefold() if char.isalnum())
+
+            main_team = str(
+                self.main_block.matches_data[0].get("team", "")
+                if self.main_block.matches_data else ""
+            ).strip()
+            main_name = normalize_name(main_team)
+            away_name = normalize_name(away_team)
+            candidate_name = (
+                home_team if main_name and away_name == main_name else away_team
+            )
+            target_name = normalize_name(candidate_name)
+            candidate_block = next(
+                (
+                    block for block in self.cand_blocks
+                    if block.matches_data
+                    and normalize_name(str(block.matches_data[0].get("team", "")))
+                    == target_name
+                ),
+                None,
+            )
+            if candidate_block is None:
+                messagebox.showwarning(
+                    "Нет кандидата 6-го матча",
+                    f"Среди заполненных кандидатов не найдена команда «{candidate_name}».",
+                )
+                return
+            selected_slot = candidate_block.slot_id
+            matches_list = [
+                match for match in matches_list
+                if match.get("slot_id") == "main"
+                or match.get("slot_id") == selected_slot
+            ]
+        if not matches_list:
+            messagebox.showwarning(
+                "Нет ссылок",
+                "Сначала распознайте 3–5 ссылок для основной команды и хотя бы одного кандидата.",
+            )
+            return
+
         self.btn_calc_forecast.config(state=tk.DISABLED)
 
         def _set_status(msg):
