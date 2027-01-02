@@ -113,7 +113,7 @@ class ESPNFetcherTests(unittest.TestCase):
             api_fetcher.ESPN_DAY_CACHE.clear()
             with patch.object(api_fetcher.requests, "get", side_effect=fake_get) as get:
                 frame, match_date, source = api_fetcher.fetch_level_espn(
-                    "Arsenal", "Unknown opponent", "16.12.2026"
+                    "Arsenal", "Liverpool", "16.12.2026"
                 )
             self.assertEqual(source, "API 2 (ESPN)")
             self.assertEqual(match_date, "16.12.2026")
