@@ -713,9 +713,36 @@ REGION_NAMES = {
 }
 
 
+CLUB_CITIES = {
+    "atalanta": "Bergamo",
+    "b monchengladbach": "Monchengladbach",
+    "borussia monchengladbach": "Monchengladbach",
+    "schalke": "Gelsenkirchen",
+    "elversberg": "Spiesen-Elversberg",
+    "espanyol": "Barcelona",
+    "juventus": "Turin",
+    "inter milan": "Milan",
+    "lazio": "Rome",
+    "as roma": "Rome",
+    "bologna": "Bologna",
+    "udinese": "Udine",
+    "sassuolo": "Reggio Emilia",
+    "cagliari": "Cagliari",
+    "como": "Como",
+    "venezia": "Venice",
+    "athletic club": "Bilbao",
+    "real sociedad": "San Sebastian",
+    "celta vigo": "Vigo",
+    "real betis": "Seville",
+    "sevilla": "Seville",
+}
+
+
 def resolve_team_city(team_name):
     """Определяет город домашней команды (0 платных токенов: локальный кэш -> Wikipedia API)."""
     clean_k = resolve_team_name(team_name)
+    if clean_k in CLUB_CITIES:
+        return CLUB_CITIES[clean_k]
     if not clean_k:
         return ""
     cached_val = str(TEAM_CITY_CACHE.get(clean_k, "")).strip()
