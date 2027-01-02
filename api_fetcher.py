@@ -347,6 +347,21 @@ def resolve_team_name(raw_name):
     expanded = re.sub(r"\bst\b", "saint", expanded)
     expanded = re.sub(r"\batl\b", "atletico", expanded)
     expanded = re.sub(r"\bdep\b", "deportivo", expanded)
+    expanded = re.sub(r"\bb monchengladbach\b", "borussia monchengladbach", expanded)
+    expanded = re.sub(r"\balhilal\b", "al hilal", expanded)
+    exonyms = {
+        "koln": "cologne",
+        "nurnberg": "nuremberg",
+        "munchen": "munich",
+        "wien": "vienna",
+        "praha": "prague",
+        "moskva": "moscow",
+        "kobenhavn": "copenhagen",
+        "goteborg": "gothenburg",
+        "beograd": "belgrade",
+        "hamburger": "hamburg",
+    }
+    expanded = " ".join(exonyms.get(word, word) for word in expanded.split())
     return TEAM_ALIASES.get(expanded, expanded)
 
 
@@ -375,23 +390,35 @@ def is_bad_squad(name_str):
 
 
 def _opponent_name_matches(actual_name, expected_name):
+    return _team_name_matches(actual_name, expected_name)
+
+
+def _team_name_matches(actual_name, expected_name):
     actual = resolve_team_name(actual_name)
     expected = resolve_team_name(expected_name)
-    if actual == expected:
-        return bool(actual)
+    actual_words = actual.split()
     expected_words = get_core_words(expected)
-    if expected_words and all(word in actual.split() for word in expected_words):
-        return True
-    roots = {
-        word for word in expected_words
-        if len(word) >= 5
-    }
-    if not roots:
-        roots = {
-            word for word in norm_team(expected_name).split()
-            if len(word) >= 5
-        }
-    return bool(roots and any(root in actual for root in roots))
+    return bool(
+        actual_words
+        and expected_words
+        and all(
+            any(
+                word == actual_word
+                or (
+                    len(word) >= 5
+                    and (
+                        actual_word.startswith(word[:5])
+                        or (
+                            len(actual_word) >= 5
+                            and word.startswith(actual_word[:5])
+                        )
+                    )
+                )
+                for actual_word in actual_words
+            )
+            for word in expected_words
+        )
+    )
 
 
 def extract_birth_year(p_item, pi):
@@ -799,7 +826,6 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
 
     team_clean = resolve_team_name(team)
     core_words = get_core_words(team_clean)
-    words = team_clean.split()
     target_dt = None
     try:
         target_dt = datetime.strptime(exact_date.strip(), "%d.%m.%Y").date()
@@ -835,7 +861,7 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
                             nm_low = norm_team(ent.get("name", ""))
                             tid = ent.get("id")
                             if not is_bad_squad(nm_low) and tid and tid not in cand_ids:
-                                if all(w in nm_low for w in words) or all(w in nm_low for w in core_words):
+                                if _team_name_matches(nm_low, team_clean):
                                     cand_ids.append(tid)
                     if cand_ids:
                         break
@@ -899,12 +925,12 @@ def fetch_level_1_sofascore(team, opponent, exact_date):
             away = ev.get("awayTeam", {}) or {}
             home_name = home.get("name", "")
             away_name = away.get("name", "")
-            home_is_team = str(home.get("id", "")) == str(tid) or _espn_team_matches(home_name, team)
-            away_is_team = str(away.get("id", "")) == str(tid) or _espn_team_matches(away_name, team)
+            home_is_team = str(home.get("id", "")) == str(tid) or _team_name_matches(home_name, team)
+            away_is_team = str(away.get("id", "")) == str(tid) or _team_name_matches(away_name, team)
             if home_is_team == away_is_team:
                 continue
             our_name, other_name = (home_name, away_name) if home_is_team else (away_name, home_name)
-            if is_bad_squad(our_name) or is_bad_squad(other_name):
+            if is_bad_squad(our_name):
                 continue
             status = ev.get("status")
             status_type = status.get("type", {}) if isinstance(status, dict) else {}
@@ -999,13 +1025,12 @@ ESPN_LEAGUES = (
     "ger.1", "ger.2", "ger.dfb_pokal", "ger.super_cup",
     "fra.1", "fra.coupe_de_france",
     "uefa.champions", "uefa.europa", "uefa.europa.conference",
-    "fifa.club_world_cup",
 )
 ESPN_CUP_AND_INTERNATIONAL_LEAGUES = {
     "eng.fa", "eng.league_cup", "eng.charity", "esp.copa_del_rey",
     "esp.super_cup", "ita.coppa_italia", "ita.super_cup", "ger.dfb_pokal",
     "ger.super_cup", "fra.coupe_de_france", "uefa.champions", "uefa.europa",
-    "uefa.europa.conference", "fifa.club_world_cup",
+    "uefa.europa.conference",
 }
 ESPN_API_BASE = "https://site.api.espn.com/apis/site/v2/sports/soccer"
 
@@ -1060,9 +1085,7 @@ def _espn_stats_map(statistics):
 
 
 def _espn_team_matches(actual_name, expected_name):
-    actual = get_core_words(resolve_team_name(actual_name))
-    expected = get_core_words(resolve_team_name(expected_name))
-    return bool(actual and expected and all(word in actual for word in expected))
+    return _team_name_matches(actual_name, expected_name)
 
 
 def _espn_event_date(event):
@@ -1141,7 +1164,7 @@ def _espn_starters(rosters, team_id, team_name, home_away):
         for item in players:
             if not isinstance(item, dict):
                 continue
-            if item.get("sub") is True:
+            if str(item.get("sub", "")).lower() in ("true", "1"):
                 continue
             if has_explicit_starters and item.get("starter") is not True:
                 continue
@@ -1223,21 +1246,52 @@ def fetch_level_espn(team, opponent, exact_date):
                     or entry_team.get("shortDisplayName")
                     or entry_team.get("name", "")
                 )
-                if not name or is_bad_squad(name):
+                if not name:
                     named_competitors = []
                     break
                 named_competitors.append((entry, name))
-            team_found = any(
-                _espn_team_matches(name, team) for _, name in named_competitors
-            )
-            opponent_found = any(
-                _opponent_name_matches(name, opponent)
-                for _, name in named_competitors
-                if not _espn_team_matches(name, team)
-            )
-            if team_found and opponent_found:
+            our_competitors = [
+                (entry, name) for entry, name in named_competitors
+                if _team_name_matches(name, team) and not is_bad_squad(name)
+            ]
+            if len(our_competitors) != 1:
+                continue
+            team_competitor, _ = our_competitors[0]
+            opponent_competitors = [
+                name for entry, name in named_competitors
+                if entry is not team_competitor
+            ]
+            if (
+                len(opponent_competitors) == 1
+                and _team_name_matches(opponent_competitors[0], opponent)
+            ):
                 return True
         return False
+
+    def has_unique_our_exact_date_match(events):
+        our_event_ids = set()
+        for event in events:
+            if not isinstance(event, dict) or not _espn_event_completed(event):
+                continue
+            if _espn_event_date(event) != target_dt:
+                continue
+            competition = (event.get("competitions") or [{}])[0]
+            competitors = competition.get("competitors", [])
+            if len(competitors) < 2:
+                continue
+            our_competitors = []
+            for entry in competitors:
+                entry_team = entry.get("team") if isinstance(entry.get("team"), dict) else {}
+                name = (
+                    entry_team.get("displayName")
+                    or entry_team.get("shortDisplayName")
+                    or entry_team.get("name", "")
+                )
+                if name and _team_name_matches(name, team) and not is_bad_squad(name):
+                    our_competitors.append(entry)
+            if len(our_competitors) == 1:
+                our_event_ids.add(str(event.get("id") or id(event)))
+        return len(our_event_ids) == 1
 
     for day in (target_dt, target_dt - timedelta(days=1), target_dt + timedelta(days=1)):
         day_key = day.strftime("%Y%m%d")
@@ -1261,7 +1315,10 @@ def fetch_level_espn(team, opponent, exact_date):
                 league_payload = ESPN_DAY_CACHE[cache_key]
                 if isinstance(league_payload, dict):
                     league_events.extend(league_payload.get("events", []) or [])
-                    if has_requested_match(league_events):
+                    if (
+                        has_requested_match(league_events)
+                        or has_unique_our_exact_date_match(league_events)
+                    ):
                         break
             events.extend(league_events)
 
@@ -1287,17 +1344,20 @@ def fetch_level_espn(team, opponent, exact_date):
                     or entry_team.get("shortDisplayName")
                     or entry_team.get("name", "")
                 )
-                if not name or is_bad_squad(name):
+                if not name:
                     named_competitors = []
                     break
                 named_competitors.append((entry, name))
             if len(named_competitors) < 2:
                 continue
-            team_competitor = next(
-                (entry for entry, name in named_competitors if _espn_team_matches(name, team)),
-                None,
-            )
-            if not team_competitor:
+            team_competitors = [
+                (entry, name) for entry, name in named_competitors
+                if _team_name_matches(name, team)
+            ]
+            if len(team_competitors) != 1:
+                continue
+            team_competitor, our_name = team_competitors[0]
+            if is_bad_squad(our_name):
                 continue
             opponent_competitors = [
                 (entry, name) for entry, name in named_competitors
@@ -1369,8 +1429,16 @@ def fetch_level_espn(team, opponent, exact_date):
             ),
             opponent_competitor,
         )
-        gf_val = int(_espn_number(own_summary.get("score")))
-        ga_val = int(_espn_number(opponent_summary.get("score")))
+        own_score = own_summary.get("score")
+        opponent_score = opponent_summary.get("score")
+        score_known = all(
+            value is not None
+            and str(value).strip()
+            and re.search(r"\d", str(value))
+            for value in (own_score, opponent_score)
+        )
+        gf_val = int(_espn_number(own_score)) if score_known else -1
+        ga_val = int(_espn_number(opponent_score)) if score_known else -1
         home_away = own_summary.get(
             "homeAway", team_competitor.get("homeAway", "")
         )
@@ -1410,15 +1478,19 @@ def fetch_level_espn(team, opponent, exact_date):
             team,
             home_away,
         )
-        if (
-            shots <= 0
-            and passes <= 0
-            and len(players) >= 8
+        has_team_stats = any(value > 0 for value in (poss, shots, passes, crosses))
+        score_supported_competition = (
+            (league_slug in ESPN_CUP_AND_INTERNATIONAL_LEAGUES or league_slug == "all")
             and gf_val >= 0
             and ga_val >= 0
-            and league_slug in ESPN_CUP_AND_INTERNATIONAL_LEAGUES
-        ):
-            poss = float(np.clip(50.0 + (gf_val - ga_val) * 4.0, 38.0, 65.0))
+        )
+        allow_score_supported_match = (
+            score_supported_competition
+            and (len(players) >= 3 or has_team_stats)
+        )
+        if allow_score_supported_match:
+            if poss <= 0:
+                poss = float(np.clip(50.0 + (gf_val - ga_val) * 4.0, 38.0, 65.0))
             roster_shots = sum(
                 player.get("statistics", {}).get("totalScoringAttempt", 0.0)
                 for player in players
@@ -1427,9 +1499,21 @@ def fetch_level_espn(team, opponent, exact_date):
                 player.get("statistics", {}).get("totalPasses", 0.0)
                 for player in players
             )
-            shots = roster_shots if roster_shots > 0 else max(6.0, 10.0 + gf_val * 3.0 - ga_val)
-            passes = roster_passes if roster_passes > 0 else round(poss * 7.8)
-        if shots <= 0 and passes <= 0 and len(players) < 8:
+            roster_crosses = sum(
+                player.get("statistics", {}).get("totalCross", 0.0)
+                for player in players
+            )
+            if shots <= 0:
+                shots = (
+                    roster_shots
+                    if roster_shots > 0
+                    else max(6.0, 10.0 + gf_val * 3.0 - ga_val)
+                )
+            if passes <= 0:
+                passes = roster_passes if roster_passes > 0 else round(poss * 7.8)
+            if crosses <= 0:
+                crosses = roster_crosses
+        if shots <= 0 and passes <= 0 and not allow_score_supported_match:
             continue
         event_seed = (
             int(event_id) if str(event_id).isdigit()
@@ -1437,7 +1521,7 @@ def fetch_level_espn(team, opponent, exact_date):
         )
         df = build_full_pitch_df(
             team, exact_date, event_seed, poss, shots, passes, crosses,
-            players, gf_val, ga_val, is_match_lineup=len(players) >= 8,
+            players, gf_val, ga_val, is_match_lineup=len(players) >= 4,
         )
         return df, exact_date, "API 2 (ESPN)"
 
@@ -1484,7 +1568,7 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                     fn = norm_team(it.get("fullname", ""))
                     tid = it.get("tid")
                     if not is_bad_squad(tn) and not is_bad_squad(fn) and tid and tid not in cand_tids:
-                        if team_clean in (tn, fn) or all(w in tn for w in q_cores) or all(w in fn for w in q_cores):
+                        if _team_name_matches(tn, team_clean) or _team_name_matches(fn, team_clean):
                             cand_tids.append(tid)
                 if cand_tids:
                     TEAM_ID_CACHE[f"s2_list_{team_clean}"] = cand_tids[:1]
@@ -1506,8 +1590,6 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
     try:
         target_dt = datetime.strptime(exact_date.strip(), "%d.%m.%Y").date() if "." in exact_date else None
         today_iso = datetime.now().strftime("%Y-%m-%d")
-        opp_clean = resolve_team_name(opponent)
-        opp_cores = get_core_words(opp_clean)
 
         cand_tids = cand_tids[:1]
         for tid in cand_tids:
@@ -1550,17 +1632,15 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                 away_team = teams.get("away", {}) or {}
                 home_text = team_text(home_team)
                 away_text = team_text(away_team)
-                if is_bad_squad(home_text) or is_bad_squad(away_text):
-                    continue
                 home_id = str(home_team.get("tid", home_team.get("id", ""))) if isinstance(home_team, dict) else ""
                 away_id = str(away_team.get("tid", away_team.get("id", ""))) if isinstance(away_team, dict) else ""
-                home_match = home_id == str(tid) or (q_cores and all(w in home_text for w in q_cores))
-                away_match = away_id == str(tid) or (q_cores and all(w in away_text for w in q_cores))
+                home_match = home_id == str(tid) or _team_name_matches(home_text, team_clean)
+                away_match = away_id == str(tid) or _team_name_matches(away_text, team_clean)
                 if home_match == away_match:
                     continue
                 is_home = bool(home_match)
                 our_text, other_text = (home_text, away_text) if is_home else (away_text, home_text)
-                if is_bad_squad(our_text) or is_bad_squad(other_text):
+                if is_bad_squad(our_text):
                     continue
                 try:
                     match_dt = datetime.strptime(d_start, "%Y-%m-%d").date()
@@ -1568,7 +1648,7 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                     continue
                 candidate = (m_item, is_home)
                 if target_dt and abs((match_dt - target_dt).days) <= 1:
-                    if _opponent_name_matches(other_text, opponent):
+                    if _team_name_matches(other_text, opponent):
                         stage_one_matches.append(candidate)
                     if match_dt == target_dt:
                         exact_date_matches.append(candidate)
@@ -1632,9 +1712,9 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                         t_txt = team_text(t_entry.get("team", t_entry))
                         t_ids = t_entry.get("team", {}) if isinstance(t_entry.get("team"), dict) else {}
                         t_id = str(t_ids.get("tid", t_ids.get("id", "")))
-                        if opp_cores and all(w in t_txt for w in opp_cores) and not all(w in t_txt for w in q_cores):
+                        if _team_name_matches(t_txt, opponent) and not _team_name_matches(t_txt, team):
                             continue
-                        if t_id == str(tid) or (q_cores and all(w in t_txt for w in q_cores)) or (
+                        if t_id == str(tid) or _team_name_matches(t_txt, team_clean) or (
                             len(lu_raw) == 2 and idx_t == (0 if is_home else 1)
                         ):
                             raw_p = t_entry.get("startXI") or t_entry.get("players") or t_entry.get("lineup") or []
@@ -1647,9 +1727,9 @@ def fetch_level_2_apifootball186(team, opponent, exact_date):
                             if not isinstance(t_entry, dict):
                                 continue
                             t_txt = team_text(t_entry.get("team", t_entry))
-                            if opp_cores and all(w in t_txt for w in opp_cores) and not all(w in t_txt for w in q_cores):
+                            if _team_name_matches(t_txt, opponent) and not _team_name_matches(t_txt, team):
                                 continue
-                            if (q_cores and all(w in t_txt for w in q_cores)) or (
+                            if _team_name_matches(t_txt, team_clean) or (
                                 len(lu_raw["lineups"]) == 2 and idx_t == (0 if is_home else 1)
                             ):
                                 players_lin2 = t_entry.get("startXI") or t_entry.get("players") or []

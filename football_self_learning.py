@@ -1077,7 +1077,7 @@ def analyze_team_steps(items_list, w, upcoming_match_date=None):
     # 1. КОГЕРЕНТНОСТЬ СТАРТОВЫХ СОСТАВОВ ИЗ 5 CSV (индекс Жаккара C_squad)
     jacc_vals = []
     for i in range(1, n):
-        if len(squads[i]) >= 7 and len(squads[i - 1]) >= 7:
+        if len(squads[i]) >= 4 and len(squads[i - 1]) >= 4:
             inter = len(squads[i] & squads[i - 1])
             union = len(squads[i] | squads[i - 1])
             if union > 0:
@@ -1087,8 +1087,8 @@ def analyze_team_steps(items_list, w, upcoming_match_date=None):
 
 
     is_rotated_last = False
-    valid_sq = [sq for sq in squads if len(sq) >= 7]
-    if len(valid_sq) >= 3 and len(squads[-1]) >= 7:
+    valid_sq = [sq for sq in squads if len(sq) >= 4]
+    if len(valid_sq) >= 3 and len(squads[-1]) >= 4:
         freq = {}
         for sq in valid_sq[:-1]:
             for pl in sq:
@@ -1526,15 +1526,19 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
 
     poisson_a = [
         (lambda_a ** goals) * math.exp(-lambda_a) / math.factorial(goals)
-        for goals in range(7)
+        for goals in range(21)
     ]
     poisson_b = [
         (lambda_b ** goals) * math.exp(-lambda_b) / math.factorial(goals)
-        for goals in range(7)
+        for goals in range(21)
     ]
-    p1 = sum(poisson_a[i] * poisson_b[j] for i in range(7) for j in range(7) if i > j)
-    px = sum(poisson_a[i] * poisson_b[i] for i in range(7))
-    p2 = sum(poisson_a[i] * poisson_b[j] for i in range(7) for j in range(7) if i < j)
+    p1 = sum(poisson_a[i] * poisson_b[j] for i in range(21) for j in range(21) if i > j)
+    px = sum(poisson_a[i] * poisson_b[i] for i in range(21))
+    p2 = sum(poisson_a[i] * poisson_b[j] for i in range(21) for j in range(21) if i < j)
+    probability_mass = p1 + px + p2
+    p1 /= probability_mass
+    px /= probability_mass
+    p2 /= probability_mass
     net = round(lambda_a - lambda_b, 2)
 
     if px >= max(p1, p2) or (abs(lambda_a - lambda_b) <= 0.18 and lambda_a + lambda_b <= 2.15):
