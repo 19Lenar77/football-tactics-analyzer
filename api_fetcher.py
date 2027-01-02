@@ -1208,14 +1208,24 @@ def fetch_level_espn(team, opponent, exact_date):
     for event, team_competitor, opponent_competitor in selected_matches:
         event_id = event.get("id")
         league_info = event.get("league") if isinstance(event.get("league"), dict) else {}
-        league_slug = league_info.get("slug")
-        if not league_slug:
-            leagues = event.get("leagues") or []
-            if leagues and isinstance(leagues[0], dict):
-                league_slug = leagues[0].get("slug")
-        summary_path = league_slug or str(event_id)
-        summary_url = f"{ESPN_API_BASE}/{summary_path}/summary"
+        leagues = event.get("leagues") or []
+        league_slugs = [league_info.get("slug")]
+        if leagues and isinstance(leagues[0], dict):
+            league_slugs.append(leagues[0].get("slug"))
+        league_slug = next(
+            (
+                slug.strip()
+                for slug in league_slugs
+                if isinstance(slug, str) and slug.strip() and not slug.strip().isdigit()
+            ),
+            "all",
+        )
+        summary_url = f"{ESPN_API_BASE}/{league_slug}/summary"
         summary = _espn_get_json(summary_url, {"event": event_id})
+        if summary is None and league_slug != "all":
+            summary = _espn_get_json(
+                f"{ESPN_API_BASE}/all/summary", {"event": event_id}
+            )
         if not isinstance(summary, dict):
             continue
         header_competitions = (
