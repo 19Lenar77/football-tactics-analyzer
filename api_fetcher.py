@@ -568,6 +568,8 @@ def build_full_pitch_df(
             )
             b_year = extract_birth_year(p_item, pi)
             p_key = make_player_key(p_name, p_jersey, pos_short, b_year)
+            if not p_key or p_key.lower() in ("player", "0"):
+                p_key = f"player_{pi.get('id') or idx_p + 1}_{pos_short.lower()}"
 
             p_touches = float(st.get("touches", 25) or 25)
             p_shots = float(st.get("totalScoringAttempt", st.get("shots", 0)) or 0)
@@ -1082,22 +1084,34 @@ def _espn_event_completed(event):
 
 def _espn_team_entry_matches(entry, team_id, team_name):
     team = entry.get("team") if isinstance(entry.get("team"), dict) else {}
-    entry_id = team.get("id", entry.get("id"))
-    if team_id and entry_id and str(entry_id) == str(team_id):
+    entry_ids = (team.get("id"), entry.get("id"), entry.get("teamId"))
+    if team_id and any(
+        entry_id and str(entry_id) == str(team_id) for entry_id in entry_ids
+    ):
         return True
-    entry_name = team.get("displayName") or team.get("shortDisplayName") or team.get("name")
-    return bool(entry_name and _espn_team_matches(entry_name, team_name))
+    entry_names = (
+        team.get("displayName"), team.get("shortDisplayName"), team.get("name"),
+        entry.get("displayName"), entry.get("shortDisplayName"), entry.get("name"),
+    )
+    return any(
+        entry_name and _espn_team_matches(entry_name, team_name)
+        for entry_name in entry_names
+    )
 
 
 def _espn_player_stats(stats):
     mapped = _espn_stats_map(stats)
     result = {}
     for key, aliases in {
-        "totalScoringAttempt": ("totalshots", "shots", "totalshotsattempted"),
+        "totalScoringAttempt": (
+            "totalshots", "shots", "totalshotsattempted",
+            "shotsontarget", "ontargetshots",
+        ),
         "onTargetScoringAttempt": ("shotsontarget", "ontargetshots"),
         "totalPasses": ("totalpasses", "passes"),
-        "keyPass": ("keypasses", "keypass"),
+        "keyPass": ("keypasses", "keypass", "goalassists", "accuratepasses"),
         "totalCross": ("totalcrosses", "crosses"),
+        "rating": ("rating",),
     }.items():
         result[key] = next(
             (mapped[alias] for alias in aliases if alias in mapped), 0.0
@@ -1109,13 +1123,8 @@ def _espn_starters(rosters, team_id, team_name, home_away):
     for roster_entry in rosters or []:
         if not isinstance(roster_entry, dict):
             continue
-        team = roster_entry.get("team") if isinstance(roster_entry.get("team"), dict) else {}
-        roster_team_id = team.get("id", roster_entry.get("teamId"))
-        team_matches = (
-            team_id and roster_team_id and str(team_id) == str(roster_team_id)
-        ) or _espn_team_matches(
-            team.get("displayName") or team.get("shortDisplayName") or team.get("name", ""),
-            team_name,
+        team_matches = _espn_team_entry_matches(
+            roster_entry, team_id, team_name
         )
         if not team_matches and roster_entry.get("homeAway") != home_away:
             continue
@@ -1123,28 +1132,57 @@ def _espn_starters(rosters, team_id, team_name, home_away):
         players = roster_entry.get("roster", [])
         if not isinstance(players, list):
             continue
+        has_explicit_starters = any(
+            isinstance(item, dict) and item.get("starter") is True
+            for item in players
+        )
         starters = []
         seen = set()
         for item in players:
             if not isinstance(item, dict):
                 continue
-            if item.get("starter") is not True and item.get("sub") is not False:
+            if item.get("sub") is True:
+                continue
+            if has_explicit_starters and item.get("starter") is not True:
                 continue
             athlete = item.get("athlete") if isinstance(item.get("athlete"), dict) else {}
-            name = athlete.get("displayName") or athlete.get("fullName") or athlete.get("name")
-            player_id = athlete.get("id")
+            player_id = athlete.get("id") or item.get("id")
+            name = (
+                athlete.get("displayName") or athlete.get("fullName")
+                or athlete.get("shortName") or item.get("displayName")
+                or item.get("fullName") or item.get("shortName") or item.get("name")
+                or (f"Player {player_id}" if player_id else f"Player {len(starters) + 1}")
+            )
             unique_key = str(player_id or name or "")
             if not unique_key or unique_key in seen:
                 continue
             seen.add(unique_key)
-            position = athlete.get("position", {})
-            raw_position = position.get("abbreviation", "") if isinstance(position, dict) else str(position or "")
+            position = item.get("position")
+            if not position:
+                position = athlete.get("position", {})
+            if isinstance(position, dict):
+                raw_position = next(
+                    (
+                        position.get(field) for field in
+                        ("abbreviation", "shortName", "name", "displayName")
+                        if position.get(field)
+                    ),
+                    "",
+                )
+            else:
+                raw_position = str(position or "")
             raw_stats = item.get("stats") or athlete.get("stats") or []
+            jersey = (
+                item.get("jersey") or item.get("jerseyNumber")
+                or item.get("shirtNumber") or item.get("number")
+                or athlete.get("jersey") or athlete.get("jerseyNumber")
+                or athlete.get("shirtNumber") or athlete.get("number")
+            )
             starters.append({
                 "player": {
                     "id": player_id,
                     "name": name,
-                    "jerseyNumber": athlete.get("jersey") or athlete.get("jerseyNumber"),
+                    "jerseyNumber": jersey,
                 },
                 "position": POS_MAP.get(str(raw_position).upper(), "CM"),
                 "statistics": _espn_player_stats(raw_stats),
