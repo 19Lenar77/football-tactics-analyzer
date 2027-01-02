@@ -1685,12 +1685,6 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     )
     dense_a = rest_days_a is not None and 0 <= rest_days_a <= 4
     dense_b = rest_days_b is not None and 0 <= rest_days_b <= 4
-    eta_a = float(prof_a["feature_pack"]["eta_human"])
-    eta_b = float(prof_b["feature_pack"]["eta_human"])
-    if dense_a and not prof_a["feature_pack"].get("calendar_eta_adjusted", False) and eta_a < 1.0:
-        eta_a = 1.0 - 0.5 * (1.0 - eta_a)
-    if dense_b and not prof_b["feature_pack"].get("calendar_eta_adjusted", False) and eta_b < 1.0:
-        eta_b = 1.0 - 0.5 * (1.0 - eta_b)
 
     if up_ctx.get("weather_factor") is not None and str(up_ctx.get("city", "")).strip().lower() == city_name.strip().lower():
         w_mult = float(up_ctx.get("weather_factor", 1.0))
@@ -1707,12 +1701,8 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     heavy_weather = rain_mm >= 8.0 or wind_kmh >= 45.0
 
     clash_info = _compute_style_clash_bonus(prof_a, prof_b, w_mult, heavy_weather)
-    atk_a = max(0.0, float(prof_a.get("eff_xt_w", prof_a.get("xt_bal", 0.0)))) * (
-        1.0 + 0.22 * float(prof_a["feature_pack"]["gamma"])
-    )
-    atk_b = max(0.0, float(prof_b.get("eff_xt_w", prof_b.get("xt_bal", 0.0)))) * (
-        1.0 + 0.22 * float(prof_b["feature_pack"]["gamma"])
-    )
+    atk_a = max(0.0, float(prof_a.get("eff_xt_w", prof_a.get("xt_bal", 0.0))))
+    atk_b = max(0.0, float(prof_b.get("eff_xt_w", prof_b.get("xt_bal", 0.0))))
     home_advantage = (
         0.10
         if any(s["gf"] >= 0 and s["gf"] > s["ga"] for s in steps_a[-2:])
@@ -1720,7 +1710,6 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     )
     lambda_a = (
         (0.50 + 0.46 * atk_a) *
-        eta_a *
         clash_info["attack_mult_a"] +
         0.30 * (float(prof_b.get("leak_w", 1.15)) - 1.0) +
         0.07 * (clash_info["clash_a"] - clash_info["clash_b"]) +
@@ -1728,7 +1717,6 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     )
     lambda_b = (
         (0.50 + 0.46 * atk_b) *
-        eta_b *
         clash_info["attack_mult_b"] +
         0.30 * (float(prof_a.get("leak_w", 1.15)) - 1.0) +
         0.07 * (clash_info["clash_b"] - clash_info["clash_a"])
@@ -1824,15 +1812,15 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
         }
 
     if force_draw:
-        sig = f"НИЧЬЯ (Х) — равное противостояние | {tot_h}"
+        sig = f"НИЧЬЯ (Х) — {draw_kind} (P={p_infl_draw:.1%}) | {tot_h}"
         cmt = _build_human_summary(ta, tb, prof_a, prof_b, "draw", clash_info, True, weather_note, model_summary(ta))
-    elif p1 > p2:
-        outcome = "П1" if p1 > 0.52 else "1Х"
-        sig = f"Фаворит: {ta} ({outcome}; P={p1:.1%}) | {tot_h}"
+    elif p_infl_1 > p_infl_2:
+        outcome = "П1" if p_infl_1 > 0.50 else "1Х"
+        sig = f"Фаворит: {ta} ({outcome}; P={p_infl_1:.1%}) | {tot_h}"
         cmt = _build_human_summary(ta, tb, prof_a, prof_b, "fav", clash_info, True, weather_note, model_summary(ta))
     else:
-        outcome = "П2" if p2 > 0.52 else "Х2"
-        sig = f"Фаворит: {tb} ({outcome}; P={p2:.1%}) | {tot_h}"
+        outcome = "П2" if p_infl_2 > 0.50 else "Х2"
+        sig = f"Фаворит: {tb} ({outcome}; P={p_infl_2:.1%}) | {tot_h}"
         cmt = _build_human_summary(tb, ta, prof_b, prof_a, "fav", clash_info, False, weather_note, model_summary(tb))
 
     return {
