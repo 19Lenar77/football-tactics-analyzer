@@ -110,7 +110,7 @@ def _extract_squad_set(df_match):
                 unique_keys.append(s_val)
             if len(unique_keys) >= 11:
                 break
-        if len(unique_keys) >= 7:
+        if len(unique_keys) >= 4:
             return set(unique_keys)
 
     for col in ("track_id", "player_id", "id"):
@@ -127,7 +127,7 @@ def _extract_squad_set(df_match):
                     unique_ids.append(f"id_{num_id}")
                 if len(unique_ids) >= 11:
                     break
-            if len(unique_ids) >= 7:
+            if len(unique_ids) >= 4:
                 return set(unique_ids)
     return set()
 
@@ -672,7 +672,7 @@ def _build_squad_interaction_graph(seq_steps):
         last_by_canon[ck] = last_pstats[rk]
 
     bridge_alive = True
-    if bridge_key and len(last_canon_set) >= 7:
+    if bridge_key and len(last_canon_set) >= 4:
         if bridge_key not in last_canon_set:
             bridge_alive = False
         else:
@@ -682,7 +682,7 @@ def _build_squad_interaction_graph(seq_steps):
                 bridge_alive = False
 
     alive_flow = 0.0
-    if total_flow > 0.0 and len(last_canon_set) >= 7:
+    if total_flow > 0.0 and len(last_canon_set) >= 4:
         for u in l0:
             if u not in last_canon_set:
                 continue
@@ -814,7 +814,7 @@ def _select_main_feature_and_human_factor(
     carriers_alive = True
     missing_carrier_label = ""
     missing_share = 0.0
-    if carrier_keys and len(last_canon_set) >= 7:
+    if carrier_keys and len(last_canon_set) >= 4:
         missing = [pk for pk in carrier_keys if pk not in last_canon_set]
         if missing:
             carriers_alive = False
@@ -1487,15 +1487,24 @@ def evaluate_positional_matrix(prof_a, prof_b, w, city_name="", match_date="", u
     heavy_weather = rain_mm >= 8.0 or wind_kmh >= 45.0
 
     clash_info = _compute_style_clash_bonus(prof_a, prof_b, w_mult, heavy_weather)
-    atk_a = max(0.0, float(prof_a.get("eff_xt_w", prof_a.get("xt_bal", 0.0))))
-    atk_b = max(0.0, float(prof_b.get("eff_xt_w", prof_b.get("xt_bal", 0.0))))
+    atk_a = max(0.0, float(prof_a.get("eff_xt_w", prof_a.get("xt_bal", 0.0)))) * (
+        1.0 + 0.22 * float(prof_a["feature_pack"]["gamma"])
+    )
+    atk_b = max(0.0, float(prof_b.get("eff_xt_w", prof_b.get("xt_bal", 0.0)))) * (
+        1.0 + 0.22 * float(prof_b["feature_pack"]["gamma"])
+    )
+    home_advantage = (
+        0.10
+        if any(s["gf"] >= 0 and s["gf"] > s["ga"] for s in steps_a[-2:])
+        else 0.0
+    )
     lambda_a = (
         (0.50 + 0.46 * atk_a) *
         eta_a *
         clash_info["attack_mult_a"] +
         0.30 * (float(prof_b.get("leak_w", 1.15)) - 1.0) +
         0.07 * (clash_info["clash_a"] - clash_info["clash_b"]) +
-        0.18
+        home_advantage
     )
     lambda_b = (
         (0.50 + 0.46 * atk_b) *
